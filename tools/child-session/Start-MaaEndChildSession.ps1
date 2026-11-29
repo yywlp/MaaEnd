@@ -14,6 +14,22 @@ try {
     if (!(Test-Path -LiteralPath $paraDesk -PathType Leaf)) {
         throw 'The packaged Child Session component (ParaDesk.exe) is missing.'
     }
+    $probeOutput = & $paraDesk --probe --json | Out-String
+    $probeExitCode = $LASTEXITCODE
+    if ($probeExitCode -notin @(0, 2)) {
+        throw "ParaDesk environment check failed (exit code $probeExitCode)."
+    }
+    try { $probe = ConvertFrom-Json $probeOutput -ErrorAction Stop }
+    catch { throw 'ParaDesk returned an invalid environment report.' }
+    if ($probe.readyToStart -isnot [bool] -or $probe.blocked -isnot [bool] -or $probe.needsSetup -isnot [bool]) {
+        throw 'ParaDesk returned an incomplete environment report.'
+    }
+
+    $nextAction = if ($probe.nextAction) { $probe.nextAction } else { 'Check the ParaDesk diagnostics.' }
+    if ($probe.blocked -or (!$probe.readyToStart -and !$probe.needsSetup)) {
+        throw $nextAction
+    }
+
     $instance = $request.config.instances | Where-Object id -eq $request.instanceId | Select-Object -First 1
     $launch = $instance.tasks | Where-Object taskName -eq '__MXU_PRETASK__LaunchGamePC' | Select-Object -First 1
     if (!$launch) { throw 'The selected task list is missing the Launch Game (PC) pretask.' }
@@ -41,12 +57,32 @@ try {
             }
             Start-Sleep -Milliseconds 250
         }
-        if (!$ready) { throw 'The Desktop Session component did not become ready.' }
+        if (!$ready) { throw 'ParaDesk did not respond to the status command. Open ParaDesk and check its diagnostics.' }
+        if ($probe.needsSetup) {
+            & $paraDesk --show --json | Out-Null
+            throw $nextAction
+        }
+
         $viewOnly = if ($request.config.settings.allowChildSessionInput -eq $true) { 'off' } else { 'on' }
         $guardStatus = & $paraDesk --view-only $viewOnly --json | Out-String
         if ($LASTEXITCODE -ne 0) { throw "Could not set Desktop Session input mode. $guardStatus" }
         $connection = & $paraDesk --start --wait --json | Out-String
-        if ($LASTEXITCODE -ne 0) { throw "Could not open Desktop Session. $connection" }
+        $connectionExitCode = $LASTEXITCODE
+        if ($connectionExitCode -ne 0) {
+            $reason = $connection.Trim()
+            try {
+                $response = ConvertFrom-Json $connection -ErrorAction Stop
+                if ($response.message) { $reason = $response.message }
+            } catch {
+                # Preserve the original output if ParaDesk did not return JSON.
+            }
+            if ($connectionExitCode -eq 2) {
+                # ParaDesk reports NotReady for both missing setup and unsupported environments.
+                & $paraDesk --show --json | Out-Null
+                throw "Desktop Session is not ready. $reason Open ParaDesk for setup or diagnostics, then retry in MaaEnd."
+            }
+            throw "Could not open Desktop Session. $reason"
+        }
 
         Add-Type -TypeDefinition @'
 using System.Runtime.InteropServices;
