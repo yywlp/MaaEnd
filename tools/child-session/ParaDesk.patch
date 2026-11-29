@@ -1,3 +1,25 @@
+diff --git a/src/ParaDesk.App/Core/Localization.cs b/src/ParaDesk.App/Core/Localization.cs
+index 46f7418..baea53f 100644
+--- a/src/ParaDesk.App/Core/Localization.cs
++++ b/src/ParaDesk.App/Core/Localization.cs
+@@ -274,6 +274,7 @@ namespace ParaDesk.Core
+                 Add("停止录制(&R)", "Stop &recording");
+                 Add("识别屏幕(&I)", "&Identify screens");
+                 Add("退出(&X)", "E&xit");
++                Add("退出并关闭分身(&X)", "E&xit and close Desktop Session");
+ 
+                 // ---- 正文与说明文字 ----
+                 // 只翻标题不翻正文，比不翻还糟：界面会变成中英夹杂。
+@@ -470,6 +471,9 @@ namespace ParaDesk.Core
+                     "To just put the view away and let those programs keep running, choose Hide.");
+                 Add("确定关闭吗？", "Close it?");
+                 Add("关闭桌面失败，详见日志。", "Couldn't close the desktop — see the log.");
++                Add("Windows 仍在注销分身，请稍候。", "Windows is still signing out the Desktop Session.");
++                Add("注销分身等待超时。ParaDesk 仍在运行，请查看分身桌面。",
++                    "Signing out the Desktop Session timed out. ParaDesk is still running. Check the child desktop.");
+                 Add("分身桌面正在运行。退出 {0} 只会收起画面，",
+                     "The parallel desktop is running. Quitting {0} only puts the view away —");
+                 Add("桌面里的程序会继续在后台运行。",
 diff --git a/src/ParaDesk.App/Core/Settings.cs b/src/ParaDesk.App/Core/Settings.cs
 index f653ad5..4abac53 100644
 --- a/src/ParaDesk.App/Core/Settings.cs
@@ -13,11 +35,44 @@ index f653ad5..4abac53 100644
                  CustomWidth = 1920,
                  CustomHeight = 1080,
                  ScalePercent = 0,
+diff --git a/src/ParaDesk.App/Core/SystemStatus.cs b/src/ParaDesk.App/Core/SystemStatus.cs
+index cd33bcc..34aced4 100644
+--- a/src/ParaDesk.App/Core/SystemStatus.cs
++++ b/src/ParaDesk.App/Core/SystemStatus.cs
+@@ -112,12 +112,17 @@ namespace ParaDesk.Core
+             return id != NativeMethods.NoChildSession && id != 0;
+         }
+ 
++        public static uint CurrentSessionId()
++        {
++            uint id;
++            return NativeMethods.ProcessIdToSessionId(NativeMethods.GetCurrentProcessId(), out id) ? id : 0;
++        }
++
+         /// <summary>确定性判断自身是否运行在子会话中（SM_REMOTESESSION 在部分配置下会漏报）。</summary>
+         public static bool InsideChildSession()
+         {
+-            uint mySession;
+-            if (!NativeMethods.ProcessIdToSessionId(NativeMethods.GetCurrentProcessId(), out mySession))
+-                return false;
++            uint mySession = CurrentSessionId();
++            if (mySession == 0) return false;
+             uint childId = ChildSessionId();
+             return childId != NativeMethods.NoChildSession && childId != 0 && childId == mySession;
+         }
 diff --git a/src/ParaDesk.App/Ui/AppContext.cs b/src/ParaDesk.App/Ui/AppContext.cs
-index a8f326b..bfddd79 100644
+index a8f326b..dca4566 100644
 --- a/src/ParaDesk.App/Ui/AppContext.cs
 +++ b/src/ParaDesk.App/Ui/AppContext.cs
-@@ -61,6 +61,7 @@ namespace ParaDesk.Ui
+@@ -20,6 +20,7 @@ namespace ParaDesk.Ui
+     internal class AppContext : ApplicationContext
+     {
+         private const int RecordingFinalizeTimeoutMs = 20000;
++        private const int DesktopLogoffTimeoutMs = 30000;
+ 
+         private const int SurfaceCloseTimeoutMs = 6000;
+ 
+@@ -61,6 +62,7 @@ namespace ParaDesk.Ui
          {
              None,
              FinalizingRecording,
@@ -25,15 +80,16 @@ index a8f326b..bfddd79 100644
              ClosingSurface,
              Done,
          }
-@@ -88,6 +89,7 @@ namespace ParaDesk.Ui
+@@ -88,6 +90,8 @@ namespace ParaDesk.Ui
  
          private ExitPhase _exitPhase = ExitPhase.None;
          private bool _exitConfirming;
 +        private bool _logoffDesktopOnExit;
++        private bool _desktopLogoffPending;
          private bool _restartPending;
          private WinTimer _exitTimeout;
  
-@@ -855,17 +857,23 @@ namespace ParaDesk.Ui
+@@ -855,37 +859,62 @@ namespace ParaDesk.Ui
              _surface.Close();
          }
  
@@ -60,13 +116,32 @@ index a8f326b..bfddd79 100644
              CloseDesktopCore(null);
          }
  
-@@ -886,6 +894,16 @@ namespace ParaDesk.Ui
+-        private void CloseDesktopCore(Action<bool> done)
++        private void CloseDesktopCore(Action<bool> done, bool closePreview = true)
+         {
+-            CancelReattach();
+-            if (DesktopAttached)
++            if (_desktopLogoffPending)
+             {
+-                _intentionalClose = _surface;
+-                _surface.Close();
++                _tray.Notify(AppInfo.ProductName, L.T("Windows 仍在注销分身，请稍候。"), ToolTipIcon.Info);
++                if (done != null) done(false);
++                return;
+             }
+ 
++            CancelReattach();
+             uint id = SystemStatus.ChildSessionId();
+             if (id == NativeMethods.NoChildSession || id == 0)
+             {
++                if (closePreview && DesktopAttached) DetachDesktop();
+                 RefreshTray();
+                 if (done != null) done(true);
                  return;
              }
  
-+            uint currentSession;
-+            if (!NativeMethods.ProcessIdToSessionId(NativeMethods.GetCurrentProcessId(), out currentSession)
-+                || id == currentSession)
++            uint currentSession = SystemStatus.CurrentSessionId();
++            if (currentSession == 0 || id == currentSession)
 +            {
 +                Log.Warn("无法确认注销目标是独立的子会话，取消注销");
 +                _tray.Notify(AppInfo.ProductName, L.T("关闭桌面失败，详见日志。"), ToolTipIcon.Warning);
@@ -74,10 +149,27 @@ index a8f326b..bfddd79 100644
 +                return;
 +            }
 +
++            _desktopLogoffPending = true;
++            var preview = DesktopAttached ? _surface : null;
++            if (preview != null)
++            {
++                _intentionalClose = preview;
++                if (closePreview) preview.Close();
++            }
++
              // 注销要等桌面内所有程序退出，可能长达数十秒，必须放后台线程
              ThreadPool.QueueUserWorkItem(delegate
              {
-@@ -2685,20 +2703,13 @@ namespace ParaDesk.Ui
+@@ -901,6 +930,8 @@ namespace ParaDesk.Ui
+                 Log.Info("注销子会话 " + id + " => " + ok + (ok ? "" : " Win32Error=" + err));
+                 PostToUi(delegate
+                 {
++                    _desktopLogoffPending = false;
++                    if (!ok && ReferenceEquals(_intentionalClose, preview)) _intentionalClose = null;
+                     UpdateShutdownBlock();
+                     RefreshTray();
+                     if (!ok)
+@@ -2685,20 +2716,13 @@ namespace ParaDesk.Ui
                      if (rr != DialogResult.Yes) return;
                  }
  
@@ -101,7 +193,7 @@ index a8f326b..bfddd79 100644
          }
  
          public void QuitSilently()
-@@ -2745,8 +2756,9 @@ namespace ParaDesk.Ui
+@@ -2745,8 +2769,9 @@ namespace ParaDesk.Ui
              }
          }
  
@@ -112,7 +204,7 @@ index a8f326b..bfddd79 100644
              CancelReattach();
              StopAutoStart();
              _rolloverTarget = null;
-@@ -2777,6 +2789,20 @@ namespace ParaDesk.Ui
+@@ -2777,6 +2802,31 @@ namespace ParaDesk.Ui
  
          private void CloseSurfaceForExit()
          {
@@ -120,16 +212,73 @@ index a8f326b..bfddd79 100644
 +            {
 +                _logoffDesktopOnExit = false;
 +                _exitPhase = ExitPhase.LoggingOffDesktop;
++                bool timedOut = false;
++                StartExitTimeout(DesktopLogoffTimeoutMs, delegate
++                {
++                    timedOut = true;
++                    _exitPhase = ExitPhase.None;
++                    Log.Warn("等待 Windows 注销分身超时，保留 ParaDesk");
++                    _tray.Notify(AppInfo.ProductName, L.T("注销分身等待超时。ParaDesk 仍在运行，请查看分身桌面。"),
++                        ToolTipIcon.Warning);
++                });
 +                CloseDesktopCore(delegate (bool closed)
 +                {
++                    if (timedOut) return;
++                    StopExitTimeout();
 +                    if (closed)
 +                        CloseSurfaceForExit();
 +                    else
 +                        _exitPhase = ExitPhase.None;
-+                });
++                }, closePreview: false);
 +                return;
 +            }
 +
              if (_restartPending)
              {
                  _restartPending = false;
+diff --git a/src/ParaDesk.App/Ui/ChildSessionAgent.cs b/src/ParaDesk.App/Ui/ChildSessionAgent.cs
+index eec7a23..f68af24 100644
+--- a/src/ParaDesk.App/Ui/ChildSessionAgent.cs
++++ b/src/ParaDesk.App/Ui/ChildSessionAgent.cs
+@@ -88,7 +88,7 @@ namespace ParaDesk.Ui
+                 return 0;
+             }
+ 
+-            var st = new AgentState { SessionId = CurrentSessionId() };
++            var st = new AgentState { SessionId = SystemStatus.CurrentSessionId() };
+             Log.Info("子会话守护已启动（会话 " + st.SessionId + "），监视 Windows 的无效错误框");
+             try
+             {
+@@ -377,12 +377,6 @@ namespace ParaDesk.Ui
+             return unchecked((uint)Environment.TickCount - info.dwTime);
+         }
+ 
+-        private static uint CurrentSessionId()
+-        {
+-            uint id;
+-            return NativeMethods.ProcessIdToSessionId(NativeMethods.GetCurrentProcessId(), out id) ? id : 0;
+-        }
+-
+         private static string WindowsDirectory()
+         {
+             string dir = null;
+diff --git a/src/ParaDesk.App/Ui/TrayService.cs b/src/ParaDesk.App/Ui/TrayService.cs
+index e854dea..3addaeb 100644
+--- a/src/ParaDesk.App/Ui/TrayService.cs
++++ b/src/ParaDesk.App/Ui/TrayService.cs
+@@ -164,7 +164,6 @@ namespace ParaDesk.Ui
+                 _miTopMost.Text = L.T("窗口置顶(&T)");
+                 _miScreenshot.Text = L.T("截图(&P)");
+                 _miIdentify.Text = L.T("识别屏幕(&I)");
+-                _miExit.Text = L.T("退出(&X)");
+                 ApplyStateTexts();
+                 RefreshIcon();
+             }
+@@ -240,6 +239,7 @@ namespace ParaDesk.Ui
+ 
+         private void ApplyStateTexts()
+         {
++            _miExit.Text = _sessionExists ? L.T("退出并关闭分身(&X)") : L.T("退出(&X)");
+             _miStart.Text = _sessionExists && !_attached ? L.T("重新接入桌面(&S)") : L.T("启动桌面(&S)");
+             _miRecord.Text = _recording ? L.T("停止录制(&R)") : L.T("开始录制(&R)");
+             _miPause.Text = _paused ? L.T("继续录制(&U)") : L.T("暂停录制(&U)");
