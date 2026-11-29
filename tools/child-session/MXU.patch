@@ -139,33 +139,53 @@ index 0e7db74..725f2e6 100644
        const compatibleTasks = tasksToRun.filter((t) => {
          const taskDef = resolveCompatTaskDef(projectInterface, t.taskName);
 diff --git a/src/components/settings/GeneralSection.tsx b/src/components/settings/GeneralSection.tsx
-index b1ec6e0..7646b36 100644
+index b1ec6e0..def9f78 100644
 --- a/src/components/settings/GeneralSection.tsx
 +++ b/src/components/settings/GeneralSection.tsx
-@@ -42,6 +42,8 @@ export function GeneralSection() {
+@@ -42,6 +42,10 @@ export function GeneralSection() {
      instances,
      autoStartInstanceId,
      setAutoStartInstanceId,
 +    runInChildSession,
 +    setRunInChildSession,
++    allowChildSessionInput,
++    setAllowChildSessionInput,
      autoRunOnLaunch,
      setAutoRunOnLaunch,
      autoStartRemovedInstanceName,
-@@ -258,6 +260,20 @@ export function GeneralSection() {
+@@ -258,6 +262,38 @@ export function GeneralSection() {
              )}
            </div>
  
 +          {backendOS === 'windows' && projectInterface?.name === 'MaaEnd' && (
-+            <div className="flex items-center justify-between pt-4 border-t border-border">
-+              <div>
-+                <span className="font-medium text-text-primary">
-+                  {t('settings.runInChildSession')}
-+                </span>
-+                <p className="text-xs text-text-muted mt-0.5">
-+                  {t('settings.runInChildSessionHint')}
-+                </p>
++            <div className="space-y-3 pt-4 border-t border-border">
++              <div className="flex items-center justify-between gap-4">
++                <div>
++                  <span className="font-medium text-text-primary">
++                    {t('settings.runInChildSession')}
++                  </span>
++                  <p className="text-xs text-text-muted mt-0.5">
++                    {t('settings.runInChildSessionHint')}
++                  </p>
++                </div>
++                <SwitchButton value={runInChildSession} onChange={setRunInChildSession} />
 +              </div>
-+              <SwitchButton value={runInChildSession} onChange={setRunInChildSession} />
++              {runInChildSession && (
++                <div className="ml-4 flex items-center justify-between gap-4 border-l border-border pl-4">
++                  <div>
++                    <span className="font-medium text-text-primary">
++                      {t('settings.allowChildSessionInput')}
++                    </span>
++                    <p className="text-xs text-text-muted mt-0.5">
++                      {t('settings.allowChildSessionInputHint')}
++                    </p>
++                  </div>
++                  <SwitchButton
++                    value={allowChildSessionInput}
++                    onChange={setAllowChildSessionInput}
++                  />
++                </div>
++              )}
 +            </div>
 +          )}
 +
@@ -173,15 +193,17 @@ index b1ec6e0..7646b36 100644
            <div className="flex items-center justify-between pt-4 border-t border-border">
              <div className="flex items-center gap-3">
 diff --git a/src/i18n/locales/en-US.ts b/src/i18n/locales/en-US.ts
-index 30c884c..35c2cce 100644
+index 30c884c..1d89267 100644
 --- a/src/i18n/locales/en-US.ts
 +++ b/src/i18n/locales/en-US.ts
-@@ -171,6 +171,12 @@ export default {
+@@ -171,6 +171,14 @@ export default {
        'Oldest logs will be discarded when exceeding the limit (recommended 500–2000)',
      resetWindowLayout: 'Reset Window Layout',
      resetWindowLayoutHint: 'Restore window size to default and center the window',
 +    runInChildSession: 'Run in Desktop Session',
 +    runInChildSessionHint: 'Start Endfield and MaaEnd in a Windows child session for PC tasks.',
++    allowChildSessionInput: 'Allow input in Desktop Session',
++    allowChildSessionInputHint: 'Use the keyboard and mouse in the preview the next time you start tasks in Desktop Session.',
 +    childSessionFullQueueOnly: 'Desktop Session can start whole task lists only.',
 +    childSessionConfigUnavailable: 'Task configuration is not loaded.',
 +    childSessionNeedsAdmin: 'Restart MaaEnd as administrator to run Desktop Session.',
@@ -190,15 +212,17 @@ index 30c884c..35c2cce 100644
      autoClearLogsOnLaunchHint:
        'Automatically clear runtime logs and debug files every time the project is launched',
 diff --git a/src/i18n/locales/ja-JP.ts b/src/i18n/locales/ja-JP.ts
-index 9f4d10b..047a8ce 100644
+index 9f4d10b..5f2e7a4 100644
 --- a/src/i18n/locales/ja-JP.ts
 +++ b/src/i18n/locales/ja-JP.ts
-@@ -164,6 +164,12 @@ export default {
+@@ -164,6 +164,14 @@ export default {
      maxLogsPerInstanceHint: '上限を超えると古いログから自動的に破棄します（推奨 500～2000）',
      resetWindowLayout: 'ウィンドウレイアウトをリセット',
      resetWindowLayoutHint: 'ウィンドウサイズをデフォルトに戻し、中央に配置します',
 +    runInChildSession: '子セッションで実行',
 +    runInChildSessionHint: 'PC タスクは Windows の子セッションで起動します。',
++    allowChildSessionInput: '子セッションの手動操作を許可',
++    allowChildSessionInputHint: '次回の起動時にプレビューでキーボードとマウスを使えます。',
 +    childSessionFullQueueOnly: '子セッションではタスク一覧全体を開始してください。',
 +    childSessionConfigUnavailable: 'タスク設定を読み込んでいません。',
 +    childSessionNeedsAdmin: 'MaaEnd を管理者として再起動してください。',
@@ -207,15 +231,17 @@ index 9f4d10b..047a8ce 100644
      autoClearLogsOnLaunchHint:
        'プロジェクトの起動時に実行ログとデバッグファイルを自動でクリアします',
 diff --git a/src/i18n/locales/ko-KR.ts b/src/i18n/locales/ko-KR.ts
-index 6586f1d..dece620 100644
+index 6586f1d..640254c 100644
 --- a/src/i18n/locales/ko-KR.ts
 +++ b/src/i18n/locales/ko-KR.ts
-@@ -162,6 +162,12 @@ export default {
+@@ -162,6 +162,14 @@ export default {
      maxLogsPerInstanceHint: '한도를 초과하면 가장 오래된 로그가 자동으로 삭제됩니다(권장 500~2000)',
      resetWindowLayout: '창 레이아웃 초기화',
      resetWindowLayoutHint: '창 크기를 기본값으로 복원하고 화면 중앙에 배치합니다',
 +    runInChildSession: '하위 세션에서 실행',
 +    runInChildSessionHint: 'PC 작업을 Windows 하위 세션에서 시작합니다.',
++    allowChildSessionInput: '하위 세션 수동 조작 허용',
++    allowChildSessionInputHint: '다음 실행부터 미리보기에서 키보드와 마우스를 사용할 수 있습니다.',
 +    childSessionFullQueueOnly: '하위 세션에서는 전체 작업 목록만 실행할 수 있습니다.',
 +    childSessionConfigUnavailable: '작업 설정이 아직 로드되지 않았습니다.',
 +    childSessionNeedsAdmin: 'MaaEnd를 관리자 권한으로 다시 실행하세요.',
@@ -224,15 +250,17 @@ index 6586f1d..dece620 100644
      autoClearLogsOnLaunchHint: '프로젝트를 시작할 때 런타임 로그와 디버그 파일을 자동으로 지웁니다',
    },
 diff --git a/src/i18n/locales/zh-CN.ts b/src/i18n/locales/zh-CN.ts
-index 27c90fd..d68c430 100644
+index 27c90fd..2c4a126 100644
 --- a/src/i18n/locales/zh-CN.ts
 +++ b/src/i18n/locales/zh-CN.ts
-@@ -158,6 +158,12 @@ export default {
+@@ -158,6 +158,14 @@ export default {
      maxLogsPerInstanceHint: '超过上限会自动丢弃最旧的日志（建议 500～2000）',
      resetWindowLayout: '重置窗口布局',
      resetWindowLayoutHint: '将窗口大小恢复为默认值，并居中显示',
 +    runInChildSession: '在桌面分身中运行',
 +    runInChildSessionHint: '开始 PC 任务时，在 Windows 子会话中启动终末地和 MaaEnd',
++    allowChildSessionInput: '允许手动操作分身',
++    allowChildSessionInputHint: '下次启动分身任务时，可在预览窗口里使用键盘和鼠标',
 +    childSessionFullQueueOnly: '桌面分身只支持启动整组任务',
 +    childSessionConfigUnavailable: '任务配置尚未加载',
 +    childSessionNeedsAdmin: '请以管理员身份启动 MaaEnd，再运行桌面分身',
@@ -241,15 +269,17 @@ index 27c90fd..d68c430 100644
      autoClearLogsOnLaunchHint: '每次启动项目时，自动清理运行日志与调试文件',
    },
 diff --git a/src/i18n/locales/zh-TW.ts b/src/i18n/locales/zh-TW.ts
-index 3a705ea..e56994b 100644
+index 3a705ea..3133a81 100644
 --- a/src/i18n/locales/zh-TW.ts
 +++ b/src/i18n/locales/zh-TW.ts
-@@ -157,6 +157,12 @@ export default {
+@@ -157,6 +157,14 @@ export default {
      maxLogsPerInstanceHint: '超出上限會自動丟棄最舊的日誌（建議 500～2000）',
      resetWindowLayout: '重設視窗佈局',
      resetWindowLayoutHint: '將視窗大小恢復為預設值，並置中顯示',
 +    runInChildSession: '在桌面分身中執行',
 +    runInChildSessionHint: '開始 PC 任務時，在 Windows 子工作階段啟動終末地和 MaaEnd',
++    allowChildSessionInput: '允許手動操作分身',
++    allowChildSessionInputHint: '下次啟動分身任務時，可在預覽視窗使用鍵盤和滑鼠',
 +    childSessionFullQueueOnly: '桌面分身僅支援啟動整組任務',
 +    childSessionConfigUnavailable: '任務設定尚未載入',
 +    childSessionNeedsAdmin: '請以系統管理員身分啟動 MaaEnd，再執行桌面分身',
@@ -258,66 +288,74 @@ index 3a705ea..e56994b 100644
      autoClearLogsOnLaunchHint: '每次啟動項目時，自動清理運行日誌與除錯檔案',
    },
 diff --git a/src/stores/appStore.ts b/src/stores/appStore.ts
-index 2177cf9..2b735f6 100644
+index 2177cf9..3b6c6c8 100644
 --- a/src/stores/appStore.ts
 +++ b/src/stores/appStore.ts
-@@ -1605,6 +1605,7 @@ export const useAppStore = create<AppState>()(
+@@ -1605,6 +1605,8 @@ export const useAppStore = create<AppState>()(
          webServerEnabled: config.settings.webServerEnabled ?? true,
          webServerPort: config.settings.webServerPort ?? 12701,
          autoStartInstanceId: config.settings.autoStartInstanceId,
 +        runInChildSession: config.settings.runInChildSession ?? false,
++        allowChildSessionInput: config.settings.allowChildSessionInput ?? false,
          autoRunOnLaunch: config.settings.autoRunOnLaunch ?? false,
          autoStartRemovedInstanceName: config.settings.autoStartRemovedInstanceName,
          minimizeToTray: config.settings.minimizeToTray ?? false,
-@@ -2155,6 +2156,8 @@ export const useAppStore = create<AppState>()(
+@@ -2154,6 +2156,11 @@ export const useAppStore = create<AppState>()(
+     autoStartRemovedInstanceName: undefined,
      setAutoStartRemovedInstanceName: (name) => set({ autoStartRemovedInstanceName: name }),
  
-     // 手动启动时是否也自动执行
 +    runInChildSession: false,
 +    setRunInChildSession: (enabled) => set({ runInChildSession: enabled }),
++    allowChildSessionInput: false,
++    setAllowChildSessionInput: (enabled) => set({ allowChildSessionInput: enabled }),
++
+     // 手动启动时是否也自动执行
      autoRunOnLaunch: false,
      setAutoRunOnLaunch: (enabled) => set({ autoRunOnLaunch: enabled }),
- 
-@@ -2609,6 +2612,8 @@ function generateConfig(): MxuConfig {
+@@ -2609,6 +2616,8 @@ function generateConfig(): MxuConfig {
            webServerEnabled: state.webServerEnabled,
            webServerPort: state.webServerPort,
            autoStartInstanceId: state.autoStartInstanceId,
 +          runInChildSession: state.runInChildSession,
-+
++          allowChildSessionInput: state.allowChildSessionInput,
            autoRunOnLaunch: state.autoRunOnLaunch,
            autoStartRemovedInstanceName: state.autoStartRemovedInstanceName,
            minimizeToTray: state.minimizeToTray,
-@@ -2693,6 +2698,8 @@ useAppStore.subscribe(
+@@ -2693,6 +2702,8 @@ useAppStore.subscribe(
      webServerEnabled: state.webServerEnabled,
      webServerPort: state.webServerPort,
      autoStartInstanceId: state.autoStartInstanceId,
 +    runInChildSession: state.runInChildSession,
-+
++    allowChildSessionInput: state.allowChildSessionInput,
      autoRunOnLaunch: state.autoRunOnLaunch,
      autoStartRemovedInstanceName: state.autoStartRemovedInstanceName,
      minimizeToTray: state.minimizeToTray,
 diff --git a/src/stores/types.ts b/src/stores/types.ts
-index 31660c8..4db90e9 100644
+index 31660c8..c7a513f 100644
 --- a/src/stores/types.ts
 +++ b/src/stores/types.ts
-@@ -460,6 +460,8 @@ export interface AppState {
+@@ -459,6 +459,11 @@ export interface AppState {
+   autoStartRemovedInstanceName: string | undefined;
    setAutoStartRemovedInstanceName: (name: string | undefined) => void;
  
-   // 手动启动时是否也自动执行
 +  runInChildSession: boolean;
 +  setRunInChildSession: (enabled: boolean) => void;
++  allowChildSessionInput: boolean;
++  setAllowChildSessionInput: (enabled: boolean) => void;
++
+   // 手动启动时是否也自动执行
    autoRunOnLaunch: boolean;
    setAutoRunOnLaunch: (enabled: boolean) => void;
- 
 diff --git a/src/types/config.ts b/src/types/config.ts
-index 5993c26..5b19fee 100644
+index 5993c26..f25215e 100644
 --- a/src/types/config.ts
 +++ b/src/types/config.ts
-@@ -174,6 +174,7 @@ export interface AppSettings {
+@@ -174,6 +174,8 @@ export interface AppSettings {
    minimizeToTray?: boolean; // 关闭时最小化到托盘（默认 false）
    singleInstance?: boolean; // 多开检测：同一目录已运行时唤起已有窗口（仅 Windows，默认 true，重启生效）
    autoStartInstanceId?: string; // 启动后自动执行的实例 ID（为空或 undefined 表示不自动执行）
 +  runInChildSession?: boolean;
++  allowChildSessionInput?: boolean;
    autoRunOnLaunch?: boolean; // 非开机自启动的手动启动场景下，是否也自动执行选定的实例（默认 false）
    autoStartRemovedInstanceName?: string; // 被删除的自动执行配置名称（用于提示用户）
    /** 前置动作轮询设备就绪后、连接前的额外延迟秒数（默认 5，仅通过编辑 mxu.json 修改） */

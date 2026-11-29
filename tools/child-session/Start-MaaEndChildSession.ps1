@@ -42,8 +42,9 @@ try {
             Start-Sleep -Milliseconds 250
         }
         if (!$ready) { throw 'The Desktop Session component did not become ready.' }
-        $guardStatus = & $paraDesk --view-only on --json | Out-String
-        if ($LASTEXITCODE -ne 0) { throw "Could not enable view-only preview. $guardStatus" }
+        $viewOnly = if ($request.config.settings.allowChildSessionInput -eq $true) { 'off' } else { 'on' }
+        $guardStatus = & $paraDesk --view-only $viewOnly --json | Out-String
+        if ($LASTEXITCODE -ne 0) { throw "Could not set Desktop Session input mode. $guardStatus" }
         $connection = & $paraDesk --start --wait --json | Out-String
         if ($LASTEXITCODE -ne 0) { throw "Could not open Desktop Session. $connection" }
 
