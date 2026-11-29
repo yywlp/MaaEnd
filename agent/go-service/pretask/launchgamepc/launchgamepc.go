@@ -232,31 +232,14 @@ func runLauncher(windowRegex *regexp.Regexp) bool {
 		Dur("timeout", launcherWindowTimeout).
 		Msg("waiting for launcher window")
 	// 此处避免使用进程名判断，避免游戏启动期间触发 ACE。
-	hWnd, ok := waitWindow(launcherClassRegex, windowRegex, launcherWindowTimeout)
-	if !ok {
+	hWnd := waitStableLauncherWindow(windowRegex)
+	if hWnd == nil {
 		log.Error().
 			Str("component", component).
 			Str("title", windowRegex.String()).
-			Msg("launcher window not found")
+			Msg("launcher window did not become stable before connection")
 		return false
 	}
-	log.Info().
-		Str("component", component).
-		Str("title", windowRegex.String()).
-		Msg("launcher window found")
-
-	// 在静置等待前还原，还原后的重绘落在静置时间内；最小化窗口的坐标不在任何显示器上，也需先还原再判断是否移到主屏
-	if restoreLauncherWindow(hWnd) {
-		log.Info().
-			Str("component", component).
-			Msg("launcher window was minimized, restored")
-	}
-
-	log.Info().
-		Str("component", component).
-		Dur("wait", launcherWindowSettleWait).
-		Msg("waiting before connecting launcher window")
-	time.Sleep(launcherWindowSettleWait)
 
 	if moved, err := moveLauncherToPrimaryMonitor(hWnd); err != nil {
 		log.Warn().
@@ -270,6 +253,33 @@ func runLauncher(windowRegex *regexp.Regexp) bool {
 	}
 
 	return runLauncherPipeline(hWnd)
+}
+
+// waitStableLauncherWindow 每次更换句柄或窗口消失时，重新开始计算静置时间。
+func waitStableLauncherWindow(windowRegex *regexp.Regexp) unsafe.Pointer {
+	deadline := time.Now().Add(launcherWindowTimeout)
+	var current unsafe.Pointer
+	var settleUntil time.Time
+	for remaining := time.Until(deadline); remaining > 0; remaining = time.Until(deadline) {
+		window, ok := findWindow(launcherClassRegex, windowRegex)
+		switch {
+		case !ok:
+			current = nil
+		case window != current:
+			current = window
+			// 在静置前还原，让还原后的重绘也计入等待。
+			if restoreLauncherWindow(current) {
+				log.Info().Str("component", component).Msg("launcher window was minimized, restored")
+			}
+			settleUntil = time.Now().Add(launcherWindowSettleWait)
+			log.Info().Str("component", component).Dur("wait", launcherWindowSettleWait).
+				Msg("waiting before connecting launcher window")
+		case !time.Now().Before(settleUntil):
+			return current
+		}
+		time.Sleep(min(pollInterval, time.Until(deadline)))
+	}
+	return nil
 }
 
 // startLauncherFromInstallDir 按任务设置或注册表找到安装目录并运行 Launcher.exe。
@@ -506,6 +516,8 @@ func runLauncherPipeline(hWnd unsafe.Pointer) bool {
 	return true
 }
 
+var errLauncherConnect = errors.New("failed to connect launcher window")
+
 // runPipeline 分两个阶段执行启动器 pipeline：
 // 第一阶段与游戏的 Win32-Front 一致，用前台截图 + Seize（SendInput 真实输入），息屏时点击可唤醒显示器，直到识别到左侧终末地图标；
 // 第二阶段改用 PrintWindow + SendMessage，直接把点击发给启动器窗口，避免唤醒后真实输入被锁屏等前台界面拦截。
@@ -521,7 +533,10 @@ func runPipeline(hWnd unsafe.Pointer) error {
 	}
 
 	if err := runPipelinePhase(hWnd, res, win32.ScreencapScreenDC, win32.InputSeize, wakeEntry); err != nil {
-		return err
+		if !errors.Is(err, errLauncherConnect) {
+			return err
+		}
+		log.Warn().Err(err).Str("component", component).Msg("foreground capture unavailable, trying launcher window capture")
 	}
 	return runPipelinePhase(hWnd, res, win32.ScreencapPrintWindow, win32.InputSendMessage, pipelineEntry)
 }
@@ -538,7 +553,7 @@ func runPipelinePhase(hWnd unsafe.Pointer, res *maa.Resource, screencap win32.Sc
 	}
 	defer ctrl.Destroy()
 	if !ctrl.PostConnect().Wait().Success() {
-		return fmt.Errorf("failed to connect launcher window")
+		return errLauncherConnect
 	}
 
 	tasker, err := maa.NewTasker()
