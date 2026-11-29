@@ -1,0 +1,15 @@
+diff --git a/src/ParaDesk.App/Core/Settings.cs b/src/ParaDesk.App/Core/Settings.cs
+index f653ad5..4abac53 100644
+--- a/src/ParaDesk.App/Core/Settings.cs
++++ b/src/ParaDesk.App/Core/Settings.cs
+@@ -81,8 +81,8 @@ namespace ParaDesk.Core
+             {
+                 Name = L.T("默认桌面"),
+                 MonitorDevice = null,
+-                WindowMode = WindowMode.Fullscreen,
+-                ResolutionMode = ResolutionMode.FollowMonitor,
++                WindowMode = WindowMode.Windowed,
++                ResolutionMode = ResolutionMode.Custom,
+                 CustomWidth = 1920,
+                 CustomHeight = 1080,
+                 ScalePercent = 0,

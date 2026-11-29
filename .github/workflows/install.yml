@@ -329,7 +329,7 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Download MXU
-        if: ${{ !(matrix.os == 'linux' && matrix.arch == 'aarch64') }}
+        if: ${{ !(matrix.os == 'linux' && matrix.arch == 'aarch64') && !(matrix.os == 'win' && matrix.arch == 'x86_64') }}
         uses: robinraju/release-downloader@v1
         with:
           repository: MistEO/MXU
@@ -379,6 +379,24 @@ jobs:
             --interface install/interface.json
 
           cat install/interface.json
+
+      - uses: actions/setup-node@v6
+        if: matrix.os == 'win' && matrix.arch == 'x86_64'
+        with:
+          node-version: '24'
+
+      - uses: pnpm/action-setup@v4
+        if: matrix.os == 'win' && matrix.arch == 'x86_64'
+        with:
+          version: '10'
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.os == 'win' && matrix.arch == 'x86_64'
+
+      - name: Build Windows x64 client with Child Session
+        if: matrix.os == 'win' && matrix.arch == 'x86_64'
+        shell: pwsh
+        run: ./tools/child-session/Build-WindowsChildSession.ps1 -InstallDir install
 
       - name: Save ccache
         # Install 之后保存本次构建的新缓存; key 已存在时 save 只 warning 不覆盖; 仅非 PR 保存
@@ -602,25 +620,6 @@ jobs:
         with:
           name: MaaEnd-win-${{ matrix.arch }}-intermediate
           path: "install"
-
-      - name: Convert PNG to ICO
-        if: matrix.arch == 'x86_64'
-        shell: bash
-        run: |
-          choco install imagemagick -y
-          # 为每个尺寸单独生成图像，确保 ICO 中包含独立的各尺寸图层
-          for size in 512 256 128 64 48 32 24 16; do
-            magick assets/locales/MaaEnd-Tiny.png -resize ${size}x${size} icon-${size}.png
-          done
-          magick icon-512.png icon-256.png icon-128.png icon-64.png icon-48.png icon-32.png icon-24.png icon-16.png maaend.ico
-
-      - name: Modify MaaEnd.exe icon
-        if: matrix.arch == 'x86_64'
-        shell: bash
-        run: |
-          curl -L https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe -o rcedit.exe
-          ./rcedit.exe "install/MaaEnd.exe" --set-icon "maaend.ico"
-          echo "MaaEnd.exe icon modified successfully"
 
       # 调试符号仅存 Actions artifact（90 天保留，供 DMP 崩溃转储分析），不随 release 发布
       - name: Package debug symbols

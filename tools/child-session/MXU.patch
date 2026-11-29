@@ -1,0 +1,323 @@
+diff --git a/src-tauri/build.rs b/src-tauri/build.rs
+index d83fa70..b065f5c 100644
+--- a/src-tauri/build.rs
++++ b/src-tauri/build.rs
+@@ -1,4 +1,5 @@
+ fn main() {
++    println!("cargo:rerun-if-changed=icons/icon.ico");
+     // rust-embed 在编译期需要 folder 路径存在，
+     // dev 模式下可能未运行 pnpm build 导致 ../dist 不存在，创建占位目录避免编译失败
+     let dist_dir = std::path::Path::new("../dist");
+diff --git a/src-tauri/src/commands/system.rs b/src-tauri/src/commands/system.rs
+index dc3a5b1..c503d75 100644
+--- a/src-tauri/src/commands/system.rs
++++ b/src-tauri/src/commands/system.rs
+@@ -1183,3 +1183,66 @@ pub fn get_webview2_dir() -> WebView2DirInfo {
+         }
+     }
+ }
++
++#[tauri::command]
++pub async fn start_in_child_session(
++    instance_id: String,
++    config: serde_json::Value,
++) -> Result<(), String> {
++    #[cfg(not(windows))]
++    {
++        let _ = (instance_id, config);
++        Err("Desktop Session requires Windows.".into())
++    }
++    #[cfg(windows)]
++    {
++        use std::io::Write;
++        use std::os::windows::process::CommandExt;
++        use std::process::{Command, Stdio};
++
++        if !is_elevated() {
++            return Err("Restart MaaEnd as administrator to start Endfield in Desktop Session.".into());
++        }
++        tauri::async_runtime::spawn_blocking(move || {
++            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
++            let root = super::utils::get_exe_directory()?;
++            let script = root.join("child-session").join("Start-MaaEndChildSession.ps1");
++            if !script.is_file() {
++                return Err(format!("Desktop Session component missing: {}", script.display()));
++            }
++            let system_root = std::env::var_os("SystemRoot")
++                .ok_or("Windows system directory is unavailable.")?;
++            let powershell = std::path::PathBuf::from(system_root)
++                .join("System32/WindowsPowerShell/v1.0/powershell.exe");
++            let payload = serde_json::to_vec(&serde_json::json!({
++                "exe": exe,
++                "instanceId": instance_id,
++                "config": config
++            }))
++            .map_err(|e| e.to_string())?;
++            let mut child = Command::new(powershell)
++                .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
++                .arg(script)
++                .stdin(Stdio::piped())
++                .stdout(Stdio::null())
++                .stderr(Stdio::piped())
++                .creation_flags(CREATE_NO_WINDOW)
++                .spawn()
++                .map_err(|e| e.to_string())?;
++            let write_result = child.stdin.take().expect("piped stdin").write_all(&payload);
++            let output = child.wait_with_output().map_err(|e| e.to_string())?;
++            if !output.status.success() {
++                let stderr = String::from_utf8_lossy(&output.stderr);
++                let message = stderr.trim();
++                return Err(if message.is_empty() {
++                    format!("Desktop Session launcher exited with {}.", output.status)
++                } else {
++                    message.to_string()
++                });
++            }
++            write_result.map_err(|e| e.to_string())
++        })
++        .await
++        .map_err(|e| e.to_string())?
++    }
++}
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index 25b0e01..5e7f26c 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -326,6 +326,7 @@ pub fn run() {
+             commands::download::download_file,
+             commands::download::cancel_download,
+             // 系统相关命令
++            commands::system::start_in_child_session,
+             commands::system::is_elevated,
+             commands::system::is_workstation_locked,
+             commands::system::is_autostart,
+diff --git a/src/components/Toolbar.tsx b/src/components/Toolbar.tsx
+index 0e7db74..725f2e6 100644
+--- a/src/components/Toolbar.tsx
++++ b/src/components/Toolbar.tsx
+@@ -11,7 +11,7 @@ import {
+   StopCircle,
+   Loader2,
+ } from 'lucide-react';
+-import { useAppStore } from '@/stores/appStore';
++import { flushConfig, useAppStore } from '@/stores/appStore';
+ import { isTaskCompatible } from '@/stores/helpers';
+ import { maaService, controllerErrorMessage } from '@/services/maaService';
+ import { preservesTaskRun } from '@/utils/taskErrors';
+@@ -365,6 +365,33 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
+         targetInstance.resourceName ||
+         projectInterface?.resource[0]?.name;
+ 
++      const { backendOS, runInChildSession } = useAppStore.getState();
++      if (
++        isTauri() &&
++        backendOS === 'windows' &&
++        runInChildSession &&
++        projectInterface?.name === 'MaaEnd' &&
++        controllerName === 'Win32-Front'
++      ) {
++        if (singleTaskId || startFromTaskId) {
++          return failStart(t('settings.childSessionFullQueueOnly'));
++        }
++        const config = flushConfig();
++        if (!config) return failStart(t('settings.childSessionConfigUnavailable'));
++        try {
++          const { invoke } = await import('@tauri-apps/api/core');
++          if (!(await invoke<boolean>('is_elevated'))) {
++            return failStart(t('settings.childSessionNeedsAdmin'));
++          }
++          await invoke('start_in_child_session', { instanceId: targetId, config });
++          addLog(targetId, { type: 'info', message: t('settings.childSessionStarted') });
++          onPhaseChange?.('idle');
++          return true;
++        } catch (error) {
++          return failStart(String(error));
++        }
++      }
++
+       // 过滤掉不兼容当前控制器/资源的任务
+       const compatibleTasks = tasksToRun.filter((t) => {
+         const taskDef = resolveCompatTaskDef(projectInterface, t.taskName);
+diff --git a/src/components/settings/GeneralSection.tsx b/src/components/settings/GeneralSection.tsx
+index b1ec6e0..7646b36 100644
+--- a/src/components/settings/GeneralSection.tsx
++++ b/src/components/settings/GeneralSection.tsx
+@@ -42,6 +42,8 @@ export function GeneralSection() {
+     instances,
+     autoStartInstanceId,
+     setAutoStartInstanceId,
++    runInChildSession,
++    setRunInChildSession,
+     autoRunOnLaunch,
+     setAutoRunOnLaunch,
+     autoStartRemovedInstanceName,
+@@ -258,6 +260,20 @@ export function GeneralSection() {
+             )}
+           </div>
+ 
++          {backendOS === 'windows' && projectInterface?.name === 'MaaEnd' && (
++            <div className="flex items-center justify-between pt-4 border-t border-border">
++              <div>
++                <span className="font-medium text-text-primary">
++                  {t('settings.runInChildSession')}
++                </span>
++                <p className="text-xs text-text-muted mt-0.5">
++                  {t('settings.runInChildSessionHint')}
++                </p>
++              </div>
++              <SwitchButton value={runInChildSession} onChange={setRunInChildSession} />
++            </div>
++          )}
++
+           {/* ③ 手动启动时也自动执行 */}
+           <div className="flex items-center justify-between pt-4 border-t border-border">
+             <div className="flex items-center gap-3">
+diff --git a/src/i18n/locales/en-US.ts b/src/i18n/locales/en-US.ts
+index 30c884c..35c2cce 100644
+--- a/src/i18n/locales/en-US.ts
++++ b/src/i18n/locales/en-US.ts
+@@ -171,6 +171,12 @@ export default {
+       'Oldest logs will be discarded when exceeding the limit (recommended 500–2000)',
+     resetWindowLayout: 'Reset Window Layout',
+     resetWindowLayoutHint: 'Restore window size to default and center the window',
++    runInChildSession: 'Run in Desktop Session',
++    runInChildSessionHint: 'Start Endfield and MaaEnd in a Windows child session for PC tasks.',
++    childSessionFullQueueOnly: 'Desktop Session can start whole task lists only.',
++    childSessionConfigUnavailable: 'Task configuration is not loaded.',
++    childSessionNeedsAdmin: 'Restart MaaEnd as administrator to run Desktop Session.',
++    childSessionStarted: 'MaaEnd started in Desktop Session. See the child desktop for progress.',
+     autoClearLogsOnLaunch: 'Auto-clear Runtime Logs',
+     autoClearLogsOnLaunchHint:
+       'Automatically clear runtime logs and debug files every time the project is launched',
+diff --git a/src/i18n/locales/ja-JP.ts b/src/i18n/locales/ja-JP.ts
+index 9f4d10b..047a8ce 100644
+--- a/src/i18n/locales/ja-JP.ts
++++ b/src/i18n/locales/ja-JP.ts
+@@ -164,6 +164,12 @@ export default {
+     maxLogsPerInstanceHint: '上限を超えると古いログから自動的に破棄します（推奨 500～2000）',
+     resetWindowLayout: 'ウィンドウレイアウトをリセット',
+     resetWindowLayoutHint: 'ウィンドウサイズをデフォルトに戻し、中央に配置します',
++    runInChildSession: '子セッションで実行',
++    runInChildSessionHint: 'PC タスクは Windows の子セッションで起動します。',
++    childSessionFullQueueOnly: '子セッションではタスク一覧全体を開始してください。',
++    childSessionConfigUnavailable: 'タスク設定を読み込んでいません。',
++    childSessionNeedsAdmin: 'MaaEnd を管理者として再起動してください。',
++    childSessionStarted: '子セッションで MaaEnd を起動しました。',
+     autoClearLogsOnLaunch: '実行ログの自動クリア',
+     autoClearLogsOnLaunchHint:
+       'プロジェクトの起動時に実行ログとデバッグファイルを自動でクリアします',
+diff --git a/src/i18n/locales/ko-KR.ts b/src/i18n/locales/ko-KR.ts
+index 6586f1d..dece620 100644
+--- a/src/i18n/locales/ko-KR.ts
++++ b/src/i18n/locales/ko-KR.ts
+@@ -162,6 +162,12 @@ export default {
+     maxLogsPerInstanceHint: '한도를 초과하면 가장 오래된 로그가 자동으로 삭제됩니다(권장 500~2000)',
+     resetWindowLayout: '창 레이아웃 초기화',
+     resetWindowLayoutHint: '창 크기를 기본값으로 복원하고 화면 중앙에 배치합니다',
++    runInChildSession: '하위 세션에서 실행',
++    runInChildSessionHint: 'PC 작업을 Windows 하위 세션에서 시작합니다.',
++    childSessionFullQueueOnly: '하위 세션에서는 전체 작업 목록만 실행할 수 있습니다.',
++    childSessionConfigUnavailable: '작업 설정이 아직 로드되지 않았습니다.',
++    childSessionNeedsAdmin: 'MaaEnd를 관리자 권한으로 다시 실행하세요.',
++    childSessionStarted: '하위 세션에서 MaaEnd를 시작했습니다.',
+     autoClearLogsOnLaunch: '로그 자동 지우기',
+     autoClearLogsOnLaunchHint: '프로젝트를 시작할 때 런타임 로그와 디버그 파일을 자동으로 지웁니다',
+   },
+diff --git a/src/i18n/locales/zh-CN.ts b/src/i18n/locales/zh-CN.ts
+index 27c90fd..d68c430 100644
+--- a/src/i18n/locales/zh-CN.ts
++++ b/src/i18n/locales/zh-CN.ts
+@@ -158,6 +158,12 @@ export default {
+     maxLogsPerInstanceHint: '超过上限会自动丢弃最旧的日志（建议 500～2000）',
+     resetWindowLayout: '重置窗口布局',
+     resetWindowLayoutHint: '将窗口大小恢复为默认值，并居中显示',
++    runInChildSession: '在桌面分身中运行',
++    runInChildSessionHint: '开始 PC 任务时，在 Windows 子会话中启动终末地和 MaaEnd',
++    childSessionFullQueueOnly: '桌面分身只支持启动整组任务',
++    childSessionConfigUnavailable: '任务配置尚未加载',
++    childSessionNeedsAdmin: '请以管理员身份启动 MaaEnd，再运行桌面分身',
++    childSessionStarted: '已在桌面分身中启动 MaaEnd，任务进度请在分身中查看',
+     autoClearLogsOnLaunch: '自动清理运行日志',
+     autoClearLogsOnLaunchHint: '每次启动项目时，自动清理运行日志与调试文件',
+   },
+diff --git a/src/i18n/locales/zh-TW.ts b/src/i18n/locales/zh-TW.ts
+index 3a705ea..e56994b 100644
+--- a/src/i18n/locales/zh-TW.ts
++++ b/src/i18n/locales/zh-TW.ts
+@@ -157,6 +157,12 @@ export default {
+     maxLogsPerInstanceHint: '超出上限會自動丟棄最舊的日誌（建議 500～2000）',
+     resetWindowLayout: '重設視窗佈局',
+     resetWindowLayoutHint: '將視窗大小恢復為預設值，並置中顯示',
++    runInChildSession: '在桌面分身中執行',
++    runInChildSessionHint: '開始 PC 任務時，在 Windows 子工作階段啟動終末地和 MaaEnd',
++    childSessionFullQueueOnly: '桌面分身僅支援啟動整組任務',
++    childSessionConfigUnavailable: '任務設定尚未載入',
++    childSessionNeedsAdmin: '請以系統管理員身分啟動 MaaEnd，再執行桌面分身',
++    childSessionStarted: '已在桌面分身啟動 MaaEnd，請在分身中查看進度',
+     autoClearLogsOnLaunch: '自動清理運行日誌',
+     autoClearLogsOnLaunchHint: '每次啟動項目時，自動清理運行日誌與除錯檔案',
+   },
+diff --git a/src/stores/appStore.ts b/src/stores/appStore.ts
+index 2177cf9..2b735f6 100644
+--- a/src/stores/appStore.ts
++++ b/src/stores/appStore.ts
+@@ -1605,6 +1605,7 @@ export const useAppStore = create<AppState>()(
+         webServerEnabled: config.settings.webServerEnabled ?? true,
+         webServerPort: config.settings.webServerPort ?? 12701,
+         autoStartInstanceId: config.settings.autoStartInstanceId,
++        runInChildSession: config.settings.runInChildSession ?? false,
+         autoRunOnLaunch: config.settings.autoRunOnLaunch ?? false,
+         autoStartRemovedInstanceName: config.settings.autoStartRemovedInstanceName,
+         minimizeToTray: config.settings.minimizeToTray ?? false,
+@@ -2155,6 +2156,8 @@ export const useAppStore = create<AppState>()(
+     setAutoStartRemovedInstanceName: (name) => set({ autoStartRemovedInstanceName: name }),
+ 
+     // 手动启动时是否也自动执行
++    runInChildSession: false,
++    setRunInChildSession: (enabled) => set({ runInChildSession: enabled }),
+     autoRunOnLaunch: false,
+     setAutoRunOnLaunch: (enabled) => set({ autoRunOnLaunch: enabled }),
+ 
+@@ -2609,6 +2612,8 @@ function generateConfig(): MxuConfig {
+           webServerEnabled: state.webServerEnabled,
+           webServerPort: state.webServerPort,
+           autoStartInstanceId: state.autoStartInstanceId,
++          runInChildSession: state.runInChildSession,
++
+           autoRunOnLaunch: state.autoRunOnLaunch,
+           autoStartRemovedInstanceName: state.autoStartRemovedInstanceName,
+           minimizeToTray: state.minimizeToTray,
+@@ -2693,6 +2698,8 @@ useAppStore.subscribe(
+     webServerEnabled: state.webServerEnabled,
+     webServerPort: state.webServerPort,
+     autoStartInstanceId: state.autoStartInstanceId,
++    runInChildSession: state.runInChildSession,
++
+     autoRunOnLaunch: state.autoRunOnLaunch,
+     autoStartRemovedInstanceName: state.autoStartRemovedInstanceName,
+     minimizeToTray: state.minimizeToTray,
+diff --git a/src/stores/types.ts b/src/stores/types.ts
+index 31660c8..4db90e9 100644
+--- a/src/stores/types.ts
++++ b/src/stores/types.ts
+@@ -460,6 +460,8 @@ export interface AppState {
+   setAutoStartRemovedInstanceName: (name: string | undefined) => void;
+ 
+   // 手动启动时是否也自动执行
++  runInChildSession: boolean;
++  setRunInChildSession: (enabled: boolean) => void;
+   autoRunOnLaunch: boolean;
+   setAutoRunOnLaunch: (enabled: boolean) => void;
+ 
+diff --git a/src/types/config.ts b/src/types/config.ts
+index 5993c26..5b19fee 100644
+--- a/src/types/config.ts
++++ b/src/types/config.ts
+@@ -174,6 +174,7 @@ export interface AppSettings {
+   minimizeToTray?: boolean; // 关闭时最小化到托盘（默认 false）
+   singleInstance?: boolean; // 多开检测：同一目录已运行时唤起已有窗口（仅 Windows，默认 true，重启生效）
+   autoStartInstanceId?: string; // 启动后自动执行的实例 ID（为空或 undefined 表示不自动执行）
++  runInChildSession?: boolean;
+   autoRunOnLaunch?: boolean; // 非开机自启动的手动启动场景下，是否也自动执行选定的实例（默认 false）
+   autoStartRemovedInstanceName?: string; // 被删除的自动执行配置名称（用于提示用户）
+   /** 前置动作轮询设备就绪后、连接前的额外延迟秒数（默认 5，仅通过编辑 mxu.json 修改） */
