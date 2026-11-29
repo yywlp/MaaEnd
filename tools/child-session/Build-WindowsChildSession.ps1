@@ -6,6 +6,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$useManagedCache = !$PSBoundParameters.ContainsKey('BuildRoot')
 if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
     throw 'The Child Session package requires Windows x64.'
 }
@@ -20,7 +21,13 @@ function Invoke-BuildCommand {
 
 function Initialize-Dependency {
     param([string]$Name, [string]$Url, [string]$Commit)
-    $checkout = Join-Path $BuildRoot $Name
+    $patch = Join-Path $PSScriptRoot "$Name.patch"
+    $checkoutName = $Name
+    if ($useManagedCache) {
+        $patchHash = (Get-FileHash -LiteralPath $patch).Hash.Substring(0, 16)
+        $checkoutName = "$Name-$($Commit.Substring(0, 8))-$patchHash"
+    }
+    $checkout = Join-Path $BuildRoot $checkoutName
     if (!(Test-Path -LiteralPath $checkout)) {
         New-Item -ItemType Directory -Path $checkout | Out-Null
         Invoke-BuildCommand git @('-C', $checkout, 'init')
@@ -32,10 +39,12 @@ function Initialize-Dependency {
         throw "$Name must be checked out at $Commit."
     }
 
-    $patch = Join-Path $PSScriptRoot "$Name.patch"
     & git -C $checkout apply --reverse --check $patch 2>$null
     if ($LASTEXITCODE -ne 0) {
-        Invoke-BuildCommand git @('-C', $checkout, 'apply', '--check', $patch)
+        & git -C $checkout apply --check $patch
+        if ($LASTEXITCODE -ne 0) {
+            throw "$Name has changes that conflict with this patch at $checkout. Use a fresh checkout or omit -BuildRoot."
+        }
         Invoke-BuildCommand git @('-C', $checkout, 'apply', $patch)
     }
     return $checkout

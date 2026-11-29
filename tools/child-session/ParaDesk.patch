@@ -13,3 +13,123 @@ index f653ad5..4abac53 100644
                  CustomWidth = 1920,
                  CustomHeight = 1080,
                  ScalePercent = 0,
+diff --git a/src/ParaDesk.App/Ui/AppContext.cs b/src/ParaDesk.App/Ui/AppContext.cs
+index a8f326b..bfddd79 100644
+--- a/src/ParaDesk.App/Ui/AppContext.cs
++++ b/src/ParaDesk.App/Ui/AppContext.cs
+@@ -61,6 +61,7 @@ namespace ParaDesk.Ui
+         {
+             None,
+             FinalizingRecording,
++            LoggingOffDesktop,
+             ClosingSurface,
+             Done,
+         }
+@@ -88,6 +89,7 @@ namespace ParaDesk.Ui
+ 
+         private ExitPhase _exitPhase = ExitPhase.None;
+         private bool _exitConfirming;
++        private bool _logoffDesktopOnExit;
+         private bool _restartPending;
+         private WinTimer _exitTimeout;
+ 
+@@ -855,17 +857,23 @@ namespace ParaDesk.Ui
+             _surface.Close();
+         }
+ 
+-        public void CloseDesktop(bool confirm)
++        private bool ConfirmCloseDesktop()
+         {
+-            if (confirm && _settings.ConfirmBeforeClose && SystemStatus.HasChildSession())
++            if (_settings.ConfirmBeforeClose && SystemStatus.HasChildSession())
+             {
+                 var r = MessageBox.Show(
+                     L.T("关闭桌面会结束分身桌面里正在运行的所有程序（相当于注销登录）。") + "\r\n\r\n" +
+                     L.T("若只想收起画面、让里面的程序继续跑，请选择「收起」。") + "\r\n\r\n" +
+                     L.T("确定关闭吗？"),
+                     AppInfo.ProductName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+-                if (r != DialogResult.Yes) return;
++                return r == DialogResult.Yes;
+             }
++            return true;
++        }
++
++        public void CloseDesktop(bool confirm)
++        {
++            if (confirm && !ConfirmCloseDesktop()) return;
+             CloseDesktopCore(null);
+         }
+ 
+@@ -886,6 +894,16 @@ namespace ParaDesk.Ui
+                 return;
+             }
+ 
++            uint currentSession;
++            if (!NativeMethods.ProcessIdToSessionId(NativeMethods.GetCurrentProcessId(), out currentSession)
++                || id == currentSession)
++            {
++                Log.Warn("无法确认注销目标是独立的子会话，取消注销");
++                _tray.Notify(AppInfo.ProductName, L.T("关闭桌面失败，详见日志。"), ToolTipIcon.Warning);
++                if (done != null) done(false);
++                return;
++            }
++
+             // 注销要等桌面内所有程序退出，可能长达数十秒，必须放后台线程
+             ThreadPool.QueueUserWorkItem(delegate
+             {
+@@ -2685,20 +2703,13 @@ namespace ParaDesk.Ui
+                     if (rr != DialogResult.Yes) return;
+                 }
+ 
+-                if (DesktopAttached)
+-                {
+-                    var r = MessageBox.Show(
+-                        string.Format(L.T("分身桌面正在运行。退出 {0} 只会收起画面，"), AppInfo.ProductName) + "\r\n" +
+-                        L.T("桌面里的程序会继续在后台运行。") + "\r\n\r\n" + L.T("确定退出吗？"),
+-                        AppInfo.ProductName, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+-                    if (r != DialogResult.Yes) return;
+-                }
++                if (!ConfirmCloseDesktop()) return;
+             }
+             finally { _exitConfirming = false; }
+ 
+             if (_exitPhase != ExitPhase.None) return;
+-            Log.Info("用户退出程序");
+-            BeginExit();
++            Log.Info("用户退出程序并关闭分身桌面");
++            BeginExit(logoffDesktop: true);
+         }
+ 
+         public void QuitSilently()
+@@ -2745,8 +2756,9 @@ namespace ParaDesk.Ui
+             }
+         }
+ 
+-        private void BeginExit()
++        private void BeginExit(bool logoffDesktop = false)
+         {
++            _logoffDesktopOnExit = logoffDesktop;
+             CancelReattach();
+             StopAutoStart();
+             _rolloverTarget = null;
+@@ -2777,6 +2789,20 @@ namespace ParaDesk.Ui
+ 
+         private void CloseSurfaceForExit()
+         {
++            if (_logoffDesktopOnExit)
++            {
++                _logoffDesktopOnExit = false;
++                _exitPhase = ExitPhase.LoggingOffDesktop;
++                CloseDesktopCore(delegate (bool closed)
++                {
++                    if (closed)
++                        CloseSurfaceForExit();
++                    else
++                        _exitPhase = ExitPhase.None;
++                });
++                return;
++            }
++
+             if (_restartPending)
+             {
+                 _restartPending = false;
