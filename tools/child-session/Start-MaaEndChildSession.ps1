@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 try {
     $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
+    if ($request.runId -cnotmatch '^[0-9a-f]{32}$') { throw 'Invalid Desktop Session run ID.' }
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     if (![Security.Principal.WindowsPrincipal]::new($identity).IsInRole(
         [Security.Principal.WindowsBuiltInRole]::Administrator
@@ -84,6 +85,12 @@ try {
             throw "Could not open Desktop Session. $reason"
         }
 
+        # Preview layout is optional. Older ParaDesk builds can still run the queue.
+        $compactOutput = & $paraDesk --compact-preview --json | Out-String
+        if ($LASTEXITCODE -ne 0) {
+            [Console]::Error.WriteLine("Could not compact the Desktop Session preview. $($compactOutput.Trim())")
+        }
+
         Add-Type -TypeDefinition @'
 using System.Runtime.InteropServices;
 public static class MaaEndChildSession {
@@ -154,7 +161,7 @@ public static class MaaEndChildSession {
         $action = $task.Actions.Create(0)
         $action.Path = $exe
         $action.WorkingDirectory = $childRoot
-        $action.Arguments = '--autostart --quit-after-run'
+        $action.Arguments = "--autostart --quit-after-run --child-session-run $($request.runId)"
         $registrationName = 'MaaEnd-ChildSession-' + [guid]::NewGuid().ToString('N')
         $registration = $folder.RegisterTaskDefinition($registrationName, $task, 2, $identity.Name, $null, 3, $null)
         try {
@@ -165,8 +172,11 @@ public static class MaaEndChildSession {
             # TASK_RUN_USE_SESSION_ID | TASK_RUN_USER_SID
             [void]$registration.RunEx($null, 12, [int]$sessionId, $identity.User.Value)
             for ($attempt = 0; $attempt -lt 60; $attempt++) {
-                if (Get-Process -Name $exeProcess -ErrorAction SilentlyContinue |
-                    Where-Object { $_.SessionId -eq $sessionId -and $_.Path -eq $exe }) {
+                $instanceProcess = Get-Process -Name $exeProcess -ErrorAction SilentlyContinue |
+                    Where-Object { $_.SessionId -eq $sessionId -and $_.Path -eq $exe } |
+                    Select-Object -First 1
+                if ($instanceProcess) {
+                    [Console]::Out.WriteLine($instanceProcess.Id)
                     exit 0
                 }
                 Start-Sleep -Milliseconds 250

@@ -8,11 +8,32 @@ index d83fa70..b065f5c 100644
      // rust-embed 在编译期需要 folder 路径存在，
      // dev 模式下可能未运行 pnpm build 导致 ../dist 不存在，创建占位目录避免编译失败
      let dist_dir = std::path::Path::new("../dist");
+diff --git a/src-tauri/src/commands/mod.rs b/src-tauri/src/commands/mod.rs
+index 3b9a636..19ef760 100644
+--- a/src-tauri/src/commands/mod.rs
++++ b/src-tauri/src/commands/mod.rs
+@@ -19,6 +19,7 @@ pub mod utils;
+ 
+ pub mod app_config;
+ mod callback_lifecycle;
++pub mod child_session;
+ pub mod controller_display;
+ pub mod download;
+ pub mod file_ops;
 diff --git a/src-tauri/src/commands/system.rs b/src-tauri/src/commands/system.rs
-index dc3a5b1..c503d75 100644
+index dc3a5b1..9f81a82 100644
 --- a/src-tauri/src/commands/system.rs
 +++ b/src-tauri/src/commands/system.rs
-@@ -1183,3 +1183,66 @@ pub fn get_webview2_dir() -> WebView2DirInfo {
+@@ -46,6 +46,8 @@ pub struct Cli {
+     pub instance: Option<String>,
+     #[arg(short = 'q', long = "quit-after-run")]
+     pub quit_after_run: bool,
++    #[arg(long, hide = true, requires = "autostart")]
++    pub child_session_run: Option<String>,
+ }
+ 
+ pub fn init_cli() -> &'static Cli {
+@@ -1183,3 +1185,90 @@ pub fn get_webview2_dir() -> WebView2DirInfo {
          }
      }
  }
@@ -21,10 +42,12 @@ index dc3a5b1..c503d75 100644
 +pub async fn start_in_child_session(
 +    instance_id: String,
 +    config: serde_json::Value,
++    run_id: String,
++    on_event: tauri::ipc::Channel<super::child_session::Event>,
 +) -> Result<(), String> {
 +    #[cfg(not(windows))]
 +    {
-+        let _ = (instance_id, config);
++        let _ = (instance_id, config, run_id, on_event);
 +        Err("Desktop Session requires Windows.".into())
 +    }
 +    #[cfg(windows)]
@@ -34,30 +57,45 @@ index dc3a5b1..c503d75 100644
 +        use std::process::{Command, Stdio};
 +
 +        if !is_elevated() {
-+            return Err("Restart MaaEnd as administrator to start Endfield in Desktop Session.".into());
++            return Err(
++                "Restart MaaEnd as administrator to start Endfield in Desktop Session.".into(),
++            );
 +        }
-+        tauri::async_runtime::spawn_blocking(move || {
++        let (report, pid) = tauri::async_runtime::spawn_blocking(move || {
 +            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
 +            let root = super::utils::get_exe_directory()?;
-+            let script = root.join("child-session").join("Start-MaaEndChildSession.ps1");
++            let session_dir = root.join("child-session");
++            let script = session_dir.join("Start-MaaEndChildSession.ps1");
 +            if !script.is_file() {
-+                return Err(format!("Desktop Session component missing: {}", script.display()));
++                return Err(format!(
++                    "Desktop Session component missing: {}",
++                    script.display()
++                ));
 +            }
-+            let system_root = std::env::var_os("SystemRoot")
-+                .ok_or("Windows system directory is unavailable.")?;
++            let system_root =
++                std::env::var_os("SystemRoot").ok_or("Windows system directory is unavailable.")?;
 +            let powershell = std::path::PathBuf::from(system_root)
 +                .join("System32/WindowsPowerShell/v1.0/powershell.exe");
++            let report = super::child_session::create_report(&session_dir, &run_id)?;
 +            let payload = serde_json::to_vec(&serde_json::json!({
 +                "exe": exe,
 +                "instanceId": instance_id,
++                "runId": run_id,
 +                "config": config
 +            }))
 +            .map_err(|e| e.to_string())?;
 +            let mut child = Command::new(powershell)
-+                .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
++                .args([
++                    "-NoLogo",
++                    "-NoProfile",
++                    "-NonInteractive",
++                    "-ExecutionPolicy",
++                    "Bypass",
++                    "-File",
++                ])
 +                .arg(script)
 +                .stdin(Stdio::piped())
-+                .stdout(Stdio::null())
++                .stdout(Stdio::piped())
 +                .stderr(Stdio::piped())
 +                .creation_flags(CREATE_NO_WINDOW)
 +                .spawn()
@@ -73,38 +111,161 @@ index dc3a5b1..c503d75 100644
 +                    message.to_string()
 +                });
 +            }
-+            write_result.map_err(|e| e.to_string())
++            write_result.map_err(|e| e.to_string())?;
++            let pid = String::from_utf8_lossy(&output.stdout)
++                .trim()
++                .parse::<u32>()
++                .map_err(|_| "Desktop Session launcher did not return a process ID.")?;
++            Ok((report, pid))
 +        })
 +        .await
-+        .map_err(|e| e.to_string())?
++        .map_err(|e| e.to_string())??;
++        tauri::async_runtime::spawn(super::child_session::monitor(report, pid, on_event));
++        Ok(())
 +    }
 +}
 diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
-index 25b0e01..5e7f26c 100644
+index 25b0e01..cd3089e 100644
 --- a/src-tauri/src/lib.rs
 +++ b/src-tauri/src/lib.rs
-@@ -326,6 +326,7 @@ pub fn run() {
+@@ -326,6 +326,9 @@ pub fn run() {
              commands::download::download_file,
              commands::download::cancel_download,
              // 系统相关命令
 +            commands::system::start_in_child_session,
++            commands::child_session::is_child_session_run,
++            commands::child_session::write_child_session_event,
              commands::system::is_elevated,
              commands::system::is_workstation_locked,
              commands::system::is_autostart,
+diff --git a/src/App.tsx b/src/App.tsx
+index 76472b3..1bc57c7 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -76,6 +76,7 @@ async function getGlobalShortcut() {
+ import { loggers } from '@/utils/logger';
+ import { getApiBase } from '@/utils/backendApi';
+ import { getAllLogsFromBackend } from '@/utils/logStdout';
++import { finishChildSessionReport, setChildSessionLogInstance } from '@/utils/childSessionRelay';
+ import { useMaaCallbackLogger, useMaaAgentLogger } from '@/utils/useMaaCallbackLogger';
+ import i18n, { getInterfaceLangKey } from '@/i18n';
+ import { applyTheme, resolveThemeMode, registerCustomAccent, clearCustomAccents } from '@/themes';
+@@ -721,7 +722,23 @@ function AppContent() {
+     setLoadingState('loading');
+     setErrorMessage('');
+ 
++    let isChildSessionRun = false;
++    let childSessionInstanceId: string | undefined;
++    const finishChildRun = async (
++      result: Parameters<typeof finishChildSessionReport>[0],
++      detail?: string,
++    ) => {
++      try {
++        await finishChildSessionReport(result, detail);
++      } catch (err) {
++        log.error('写入桌面分身任务结果失败:', err);
++      }
++      const { exit } = await import('@tauri-apps/plugin-process');
++      await exit(0);
++    };
++
+     try {
++      isChildSessionRun = isTauri() && (await invoke<boolean>('is_child_session_run'));
+       log.info('加载 interface.json...');
+       const result = await autoLoadInterface();
+       setProjectInterface(result.interface);
+@@ -1045,8 +1062,14 @@ function AppContent() {
+               }
+               useAppStore.getState().setActiveInstance(targetInstanceId);
+ 
++              if (isChildSessionRun) {
++                childSessionInstanceId = targetInstanceId;
++                setChildSessionLogInstance(targetInstanceId);
++              }
++
+               // 检查 -q/--quit-after-run 参数：任务完成后关闭自身
+-              const shouldQuit = await invoke<boolean>('has_quit_after_run_flag');
++              const shouldQuit =
++                !isChildSessionRun && (await invoke<boolean>('has_quit_after_run_flag'));
+               if (shouldQuit) {
+                 log.info('命令行 --quit-after-run 参数：任务完成后将关闭自身');
+                 const unsub = useAppStore.subscribe(
+@@ -1076,8 +1099,33 @@ function AppContent() {
+         autoStartTasksPending = false;
+         autoTaskLaunchPendingRef.current = true;
+         setTimeout(() => {
+-          dispatchAutoStartTasks(() => {
++          dispatchAutoStartTasks((started) => {
+             autoTaskLaunchPendingRef.current = false;
++            if (childSessionInstanceId) {
++              if (!started) {
++                void finishChildRun('startFailed');
++                return;
++              }
++              const instanceId = childSessionInstanceId;
++              const isRunning = (state: ReturnType<typeof useAppStore.getState>) =>
++                state.instances.find((instance) => instance.id === instanceId)?.isRunning;
++              const finishQueue = () => {
++                const status = useAppStore.getState().instanceTaskStatus[instanceId];
++                void finishChildRun(
++                  status === 'Succeeded' ? 'succeeded' : status === 'Failed' ? 'failed' : 'stopped',
++                );
++              };
++              if (isRunning(useAppStore.getState())) {
++                const unsub = useAppStore.subscribe(isRunning, (running) => {
++                  if (running) return;
++                  unsub();
++                  finishQueue();
++                });
++              } else {
++                finishQueue();
++              }
++              return;
++            }
+             // 启动失败时任务不会产生 running -> idle 状态变化，需要在这里补一次安装检查；
+             // 启动成功时仍处于运行态，本次检查会直接返回，并在任务结束后再次触发。
+             tryAutoInstallUpdate();
+@@ -1085,6 +1133,15 @@ function AppContent() {
+         }, 500);
+       };
+ 
++      if (isChildSessionRun) {
++        if (childSessionInstanceId && autoStartTasksPending) {
++          dispatchPendingAutoStartTasks();
++        } else {
++          void finishChildRun('startFailed', t('settings.childSessionNoInstance'));
++        }
++        return;
++      }
++
+       // 检查是否刚更新完成（重启后）
+       const isAutoStartModeNow = useAppStore.getState().isAutoStartMode;
+       const updateCompleteInfo = consumeUpdateCompleteInfo();
+@@ -1197,6 +1254,9 @@ function AppContent() {
+       dispatchPendingAutoStartTasks();
+     } catch (err) {
+       log.error('加载 interface.json 失败:', err);
++      if (isChildSessionRun) {
++        void finishChildRun('startFailed', err instanceof Error ? err.message : String(err));
++      }
+       setErrorMessage(err instanceof Error ? err.message : '加载失败');
+       setLoadingState('error');
+       // 加载失败时保持禁用自动持久化，防止错误状态覆盖用户配置
 diff --git a/src/components/Toolbar.tsx b/src/components/Toolbar.tsx
-index 0e7db74..725f2e6 100644
+index 0e7db74..7051e80 100644
 --- a/src/components/Toolbar.tsx
 +++ b/src/components/Toolbar.tsx
-@@ -11,7 +11,7 @@ import {
+@@ -11,7 +11,8 @@ import {
    StopCircle,
    Loader2,
  } from 'lucide-react';
 -import { useAppStore } from '@/stores/appStore';
 +import { flushConfig, useAppStore } from '@/stores/appStore';
++import { startChildSession } from '@/utils/childSessionRelay';
  import { isTaskCompatible } from '@/stores/helpers';
  import { maaService, controllerErrorMessage } from '@/services/maaService';
  import { preservesTaskRun } from '@/utils/taskErrors';
-@@ -365,6 +365,33 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
+@@ -365,6 +366,37 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
          targetInstance.resourceName ||
          projectInterface?.resource[0]?.name;
  
@@ -126,8 +287,12 @@ index 0e7db74..725f2e6 100644
 +          if (!(await invoke<boolean>('is_elevated'))) {
 +            return failStart(t('settings.childSessionNeedsAdmin'));
 +          }
-+          await invoke('start_in_child_session', { instanceId: targetId, config });
-+          addLog(targetId, { type: 'info', message: t('settings.childSessionStarted') });
++          await startChildSession(targetId, config, t, (entry) => {
++            const state = useAppStore.getState();
++            if (state.instances.some((instance) => instance.id === targetId)) {
++              state.addLog(targetId, entry);
++            }
++          });
 +          onPhaseChange?.('idle');
 +          return true;
 +        } catch (error) {
@@ -193,29 +358,40 @@ index b1ec6e0..def9f78 100644
            <div className="flex items-center justify-between pt-4 border-t border-border">
              <div className="flex items-center gap-3">
 diff --git a/src/i18n/locales/en-US.ts b/src/i18n/locales/en-US.ts
-index 30c884c..1d89267 100644
+index 30c884c..1049888 100644
 --- a/src/i18n/locales/en-US.ts
 +++ b/src/i18n/locales/en-US.ts
-@@ -171,6 +171,14 @@ export default {
+@@ -171,6 +171,25 @@ export default {
        'Oldest logs will be discarded when exceeding the limit (recommended 500–2000)',
      resetWindowLayout: 'Reset Window Layout',
      resetWindowLayoutHint: 'Restore window size to default and center the window',
 +    runInChildSession: 'Run in Desktop Session',
 +    runInChildSessionHint: 'Start Endfield and MaaEnd in a Windows child session for PC tasks.',
 +    allowChildSessionInput: 'Allow input in Desktop Session',
-+    allowChildSessionInputHint: 'Use the keyboard and mouse in the preview the next time you start tasks in Desktop Session.',
++    allowChildSessionInputHint:
++      'Use the keyboard and mouse in the preview the next time you start tasks in Desktop Session.',
 +    childSessionFullQueueOnly: 'Desktop Session can start whole task lists only.',
 +    childSessionConfigUnavailable: 'Task configuration is not loaded.',
 +    childSessionNeedsAdmin: 'Restart MaaEnd as administrator to run Desktop Session.',
-+    childSessionStarted: 'MaaEnd started in Desktop Session. See the child desktop for progress.',
++    childSessionStarted: 'MaaEnd started in Desktop Session. Task updates will appear here.',
++    childSessionLog: '[Desktop Session] {{message}}',
++    childSessionInterrupted: 'MaaEnd exited before reporting the final result.',
++    childSessionMonitorFailed: 'Could not read task updates: {{error}}',
++    childSessionNoInstance: 'The configured task list could not be found.',
++    childSessionResult: {
++      startFailed: 'The task list could not start.',
++      failed: 'The task list finished with errors.',
++      succeeded: 'The task list completed successfully.',
++      stopped: 'The task list was stopped.',
++    },
      autoClearLogsOnLaunch: 'Auto-clear Runtime Logs',
      autoClearLogsOnLaunchHint:
        'Automatically clear runtime logs and debug files every time the project is launched',
 diff --git a/src/i18n/locales/ja-JP.ts b/src/i18n/locales/ja-JP.ts
-index 9f4d10b..5f2e7a4 100644
+index 9f4d10b..021e5da 100644
 --- a/src/i18n/locales/ja-JP.ts
 +++ b/src/i18n/locales/ja-JP.ts
-@@ -164,6 +164,14 @@ export default {
+@@ -164,6 +164,24 @@ export default {
      maxLogsPerInstanceHint: '上限を超えると古いログから自動的に破棄します（推奨 500～2000）',
      resetWindowLayout: 'ウィンドウレイアウトをリセット',
      resetWindowLayoutHint: 'ウィンドウサイズをデフォルトに戻し、中央に配置します',
@@ -226,15 +402,25 @@ index 9f4d10b..5f2e7a4 100644
 +    childSessionFullQueueOnly: '子セッションではタスク一覧全体を開始してください。',
 +    childSessionConfigUnavailable: 'タスク設定を読み込んでいません。',
 +    childSessionNeedsAdmin: 'MaaEnd を管理者として再起動してください。',
-+    childSessionStarted: '子セッションで MaaEnd を起動しました。',
++    childSessionStarted: '子セッションで MaaEnd を起動しました。進行状況はここに表示されます。',
++    childSessionLog: '[子セッション] {{message}}',
++    childSessionInterrupted: '最終結果を報告する前に子セッションの MaaEnd が終了しました。',
++    childSessionMonitorFailed: '進行状況を読み取れませんでした: {{error}}',
++    childSessionNoInstance: '自動実行するタスクリストが見つかりません。',
++    childSessionResult: {
++      startFailed: 'タスクリストを開始できませんでした。',
++      failed: 'タスクリストが終了しましたが、失敗したタスクがあります。',
++      succeeded: 'すべてのタスクが成功しました。',
++      stopped: 'タスクリストが停止しました。',
++    },
      autoClearLogsOnLaunch: '実行ログの自動クリア',
      autoClearLogsOnLaunchHint:
        'プロジェクトの起動時に実行ログとデバッグファイルを自動でクリアします',
 diff --git a/src/i18n/locales/ko-KR.ts b/src/i18n/locales/ko-KR.ts
-index 6586f1d..640254c 100644
+index 6586f1d..4330961 100644
 --- a/src/i18n/locales/ko-KR.ts
 +++ b/src/i18n/locales/ko-KR.ts
-@@ -162,6 +162,14 @@ export default {
+@@ -162,6 +162,24 @@ export default {
      maxLogsPerInstanceHint: '한도를 초과하면 가장 오래된 로그가 자동으로 삭제됩니다(권장 500~2000)',
      resetWindowLayout: '창 레이아웃 초기화',
      resetWindowLayoutHint: '창 크기를 기본값으로 복원하고 화면 중앙에 배치합니다',
@@ -245,15 +431,25 @@ index 6586f1d..640254c 100644
 +    childSessionFullQueueOnly: '하위 세션에서는 전체 작업 목록만 실행할 수 있습니다.',
 +    childSessionConfigUnavailable: '작업 설정이 아직 로드되지 않았습니다.',
 +    childSessionNeedsAdmin: 'MaaEnd를 관리자 권한으로 다시 실행하세요.',
-+    childSessionStarted: '하위 세션에서 MaaEnd를 시작했습니다.',
++    childSessionStarted: '하위 세션에서 MaaEnd를 시작했습니다. 작업 진행 상황이 여기에 표시됩니다.',
++    childSessionLog: '[하위 세션] {{message}}',
++    childSessionInterrupted: '최종 결과를 보내기 전에 하위 세션의 MaaEnd가 종료되었습니다.',
++    childSessionMonitorFailed: '작업 진행 상황을 읽을 수 없습니다: {{error}}',
++    childSessionNoInstance: '자동으로 실행할 작업 목록을 찾을 수 없습니다.',
++    childSessionResult: {
++      startFailed: '작업 목록을 시작할 수 없습니다.',
++      failed: '작업 목록이 완료되었지만 실패한 작업이 있습니다.',
++      succeeded: '모든 작업이 성공했습니다.',
++      stopped: '작업 목록이 중지되었습니다.',
++    },
      autoClearLogsOnLaunch: '로그 자동 지우기',
      autoClearLogsOnLaunchHint: '프로젝트를 시작할 때 런타임 로그와 디버그 파일을 자동으로 지웁니다',
    },
 diff --git a/src/i18n/locales/zh-CN.ts b/src/i18n/locales/zh-CN.ts
-index 27c90fd..2c4a126 100644
+index 27c90fd..4c339a3 100644
 --- a/src/i18n/locales/zh-CN.ts
 +++ b/src/i18n/locales/zh-CN.ts
-@@ -158,6 +158,14 @@ export default {
+@@ -158,6 +158,24 @@ export default {
      maxLogsPerInstanceHint: '超过上限会自动丢弃最旧的日志（建议 500～2000）',
      resetWindowLayout: '重置窗口布局',
      resetWindowLayoutHint: '将窗口大小恢复为默认值，并居中显示',
@@ -264,15 +460,25 @@ index 27c90fd..2c4a126 100644
 +    childSessionFullQueueOnly: '桌面分身只支持启动整组任务',
 +    childSessionConfigUnavailable: '任务配置尚未加载',
 +    childSessionNeedsAdmin: '请以管理员身份启动 MaaEnd，再运行桌面分身',
-+    childSessionStarted: '已在桌面分身中启动 MaaEnd，任务进度请在分身中查看',
++    childSessionStarted: '已在桌面分身中启动 MaaEnd，任务进度会显示在这里',
++    childSessionLog: '[桌面分身] {{message}}',
++    childSessionInterrupted: '分身中的 MaaEnd 已退出，未收到本轮最终结果',
++    childSessionMonitorFailed: '无法读取任务进度：{{error}}',
++    childSessionNoInstance: '找不到要自动执行的任务组',
++    childSessionResult: {
++      startFailed: '任务组启动失败',
++      failed: '任务组执行结束，有任务失败',
++      succeeded: '任务组全部执行成功',
++      stopped: '任务组已停止',
++    },
      autoClearLogsOnLaunch: '自动清理运行日志',
      autoClearLogsOnLaunchHint: '每次启动项目时，自动清理运行日志与调试文件',
    },
 diff --git a/src/i18n/locales/zh-TW.ts b/src/i18n/locales/zh-TW.ts
-index 3a705ea..3133a81 100644
+index 3a705ea..9e326ab 100644
 --- a/src/i18n/locales/zh-TW.ts
 +++ b/src/i18n/locales/zh-TW.ts
-@@ -157,6 +157,14 @@ export default {
+@@ -157,6 +157,24 @@ export default {
      maxLogsPerInstanceHint: '超出上限會自動丟棄最舊的日誌（建議 500～2000）',
      resetWindowLayout: '重設視窗佈局',
      resetWindowLayoutHint: '將視窗大小恢復為預設值，並置中顯示',
@@ -283,15 +489,33 @@ index 3a705ea..3133a81 100644
 +    childSessionFullQueueOnly: '桌面分身僅支援啟動整組任務',
 +    childSessionConfigUnavailable: '任務設定尚未載入',
 +    childSessionNeedsAdmin: '請以系統管理員身分啟動 MaaEnd，再執行桌面分身',
-+    childSessionStarted: '已在桌面分身啟動 MaaEnd，請在分身中查看進度',
++    childSessionStarted: '已在桌面分身中啟動 MaaEnd，任務進度會顯示在這裡',
++    childSessionLog: '[桌面分身] {{message}}',
++    childSessionInterrupted: '分身中的 MaaEnd 已退出，未收到本次最終結果',
++    childSessionMonitorFailed: '無法讀取任務進度：{{error}}',
++    childSessionNoInstance: '找不到要自動執行的任務組',
++    childSessionResult: {
++      startFailed: '任務組啟動失敗',
++      failed: '任務組執行結束，有任務失敗',
++      succeeded: '任務組全部執行成功',
++      stopped: '任務組已停止',
++    },
      autoClearLogsOnLaunch: '自動清理運行日誌',
      autoClearLogsOnLaunchHint: '每次啟動項目時，自動清理運行日誌與除錯檔案',
    },
 diff --git a/src/stores/appStore.ts b/src/stores/appStore.ts
-index 2177cf9..3b6c6c8 100644
+index 2177cf9..872704f 100644
 --- a/src/stores/appStore.ts
 +++ b/src/stores/appStore.ts
-@@ -1605,6 +1605,8 @@ export const useAppStore = create<AppState>()(
+@@ -1,6 +1,7 @@
+ import i18n, { getInterfaceLangKey, setLanguage as setI18nLanguage } from '@/i18n';
+ import { saveConfig } from '@/services/configService';
+ import { maaService } from '@/services/maaService';
++import { relayChildSessionLog } from '@/utils/childSessionRelay';
+ import { isTelemetryBlockedByBuild, setTelemetryEnabled } from '@/services/telemetryService';
+ import {
+   type AccentColor,
+@@ -1605,6 +1606,8 @@ export const useAppStore = create<AppState>()(
          webServerEnabled: config.settings.webServerEnabled ?? true,
          webServerPort: config.settings.webServerPort ?? 12701,
          autoStartInstanceId: config.settings.autoStartInstanceId,
@@ -300,7 +524,7 @@ index 2177cf9..3b6c6c8 100644
          autoRunOnLaunch: config.settings.autoRunOnLaunch ?? false,
          autoStartRemovedInstanceName: config.settings.autoStartRemovedInstanceName,
          minimizeToTray: config.settings.minimizeToTray ?? false,
-@@ -2154,6 +2156,11 @@ export const useAppStore = create<AppState>()(
+@@ -2154,6 +2157,11 @@ export const useAppStore = create<AppState>()(
      autoStartRemovedInstanceName: undefined,
      setAutoStartRemovedInstanceName: (name) => set({ autoStartRemovedInstanceName: name }),
  
@@ -312,7 +536,15 @@ index 2177cf9..3b6c6c8 100644
      // 手动启动时是否也自动执行
      autoRunOnLaunch: false,
      setAutoRunOnLaunch: (enabled) => set({ autoRunOnLaunch: enabled }),
-@@ -2609,6 +2616,8 @@ function generateConfig(): MxuConfig {
+@@ -2420,6 +2428,7 @@ export const useAppStore = create<AppState>()(
+         };
+ 
+         forwardLogToStdout(log.message);
++        relayChildSessionLog(instanceId, log.type, log.message);
+ 
+         pushLogToBackend(instanceId, {
+           id: newLog.id,
+@@ -2609,6 +2618,8 @@ function generateConfig(): MxuConfig {
            webServerEnabled: state.webServerEnabled,
            webServerPort: state.webServerPort,
            autoStartInstanceId: state.autoStartInstanceId,
@@ -321,7 +553,7 @@ index 2177cf9..3b6c6c8 100644
            autoRunOnLaunch: state.autoRunOnLaunch,
            autoStartRemovedInstanceName: state.autoStartRemovedInstanceName,
            minimizeToTray: state.minimizeToTray,
-@@ -2693,6 +2702,8 @@ useAppStore.subscribe(
+@@ -2693,6 +2704,8 @@ useAppStore.subscribe(
      webServerEnabled: state.webServerEnabled,
      webServerPort: state.webServerPort,
      autoStartInstanceId: state.autoStartInstanceId,
@@ -359,3 +591,313 @@ index 5993c26..f25215e 100644
    autoRunOnLaunch?: boolean; // 非开机自启动的手动启动场景下，是否也自动执行选定的实例（默认 false）
    autoStartRemovedInstanceName?: string; // 被删除的自动执行配置名称（用于提示用户）
    /** 前置动作轮询设备就绪后、连接前的额外延迟秒数（默认 5，仅通过编辑 mxu.json 修改） */
+diff --git a/src-tauri/src/commands/child_session.rs b/src-tauri/src/commands/child_session.rs
+new file mode 100644
+index 0000000..47b5411
+--- /dev/null
++++ b/src-tauri/src/commands/child_session.rs
+@@ -0,0 +1,211 @@
++use serde::{Deserialize, Serialize};
++
++#[derive(Deserialize, Serialize)]
++#[serde(tag = "kind", rename_all = "camelCase")]
++pub enum Event {
++    Launched,
++    Log {
++        level: String,
++        message: String,
++    },
++    Finished {
++        result: RunResult,
++        detail: Option<String>,
++    },
++    Interrupted,
++    MonitorFailed {
++        detail: String,
++    },
++}
++
++#[derive(Deserialize, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub enum RunResult {
++    StartFailed,
++    Failed,
++    Succeeded,
++    Stopped,
++}
++
++fn valid_run_id(run_id: &str) -> bool {
++    run_id.len() == 32
++        && run_id
++            .bytes()
++            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
++}
++
++#[tauri::command]
++pub fn is_child_session_run() -> bool {
++    let cli = super::system::init_cli();
++    cfg!(windows) && cli.autostart && cli.child_session_run.as_deref().is_some_and(valid_run_id)
++}
++
++#[tauri::command]
++pub fn write_child_session_event(event: Event) -> Result<(), String> {
++    #[cfg(not(windows))]
++    {
++        let _ = event;
++        Err("Desktop Session requires Windows.".into())
++    }
++    #[cfg(windows)]
++    {
++        use std::io::Write;
++
++        let cli = super::system::init_cli();
++        let run_id = cli
++            .child_session_run
++            .as_deref()
++            .filter(|id| cli.autostart && valid_run_id(id))
++            .ok_or("No Desktop Session run is active.")?;
++        if !matches!(event, Event::Log { .. } | Event::Finished { .. }) {
++            return Err("Invalid Desktop Session report event.".into());
++        }
++        let runtime = super::utils::get_exe_directory()?;
++        let session_dir = runtime
++            .parent()
++            .ok_or("Missing Desktop Session directory.")?;
++        if runtime.file_name().and_then(|name| name.to_str()) != Some("Runtime") {
++            return Err("Desktop Session reports require the child runtime directory.".into());
++        }
++        let mut line = serde_json::to_vec(&event).map_err(|err| err.to_string())?;
++        line.push(b'\n');
++        std::fs::OpenOptions::new()
++            .append(true)
++            .open(report_path(session_dir, run_id))
++            .and_then(|mut file| file.write_all(&line))
++            .map_err(|err| err.to_string())
++    }
++}
++
++#[cfg(windows)]
++fn report_path(session_dir: &std::path::Path, run_id: &str) -> std::path::PathBuf {
++    session_dir
++        .join("TaskReports")
++        .join(format!("{run_id}.jsonl"))
++}
++
++#[cfg(windows)]
++pub fn create_report(session_dir: &std::path::Path, run_id: &str) -> Result<std::fs::File, String> {
++    if !valid_run_id(run_id) {
++        return Err("Invalid Desktop Session run ID.".into());
++    }
++    std::fs::create_dir_all(session_dir.join("TaskReports")).map_err(|err| err.to_string())?;
++    std::fs::OpenOptions::new()
++        .read(true)
++        .write(true)
++        .create_new(true)
++        .open(report_path(session_dir, run_id))
++        .map_err(|err| err.to_string())
++}
++
++#[cfg(windows)]
++pub async fn monitor(report: std::fs::File, pid: u32, on_event: tauri::ipc::Channel<Event>) {
++    if on_event.send(Event::Launched).is_err() {
++        return;
++    }
++    if let Err(detail) = relay_report(report, pid, |event| {
++        on_event.send(event).map_err(|err| err.to_string())
++    })
++    .await
++    {
++        let _ = on_event.send(Event::MonitorFailed { detail });
++    }
++}
++
++#[cfg(windows)]
++async fn relay_report(
++    report: std::fs::File,
++    pid: u32,
++    mut emit: impl FnMut(Event) -> Result<(), String>,
++) -> Result<(), String> {
++    use std::io::{BufRead, BufReader};
++    use winsafe::{co, HPROCESS};
++
++    let process = match HPROCESS::OpenProcess(co::PROCESS::SYNCHRONIZE, false, pid) {
++        Ok(process) => Some(process),
++        Err(co::ERROR::INVALID_PARAMETER) => None,
++        Err(err) => return Err(err.to_string()),
++    };
++    let mut report = BufReader::new(report);
++    let mut line = Vec::new();
++    loop {
++        let running = match &process {
++            Some(process) => {
++                process
++                    .WaitForSingleObject(Some(0))
++                    .map_err(|err| err.to_string())?
++                    == co::WAIT::TIMEOUT
++            }
++            None => false,
++        };
++        while report
++            .read_until(b'\n', &mut line)
++            .map_err(|err| err.to_string())?
++            > 0
++        {
++            // Keep an incomplete write until the next read.
++            if !line.ends_with(b"\n") {
++                break;
++            }
++            let event: Event = serde_json::from_slice(&line).map_err(|err| err.to_string())?;
++            line.clear();
++            let finished = matches!(event, Event::Finished { .. });
++            emit(event)?;
++            if finished {
++                return Ok(());
++            }
++        }
++        if !running {
++            return emit(Event::Interrupted);
++        }
++        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
++    }
++}
++
++#[cfg(all(test, windows))]
++mod tests {
++    use super::*;
++    use std::io::{Seek, Write};
++
++    async fn collect_report(content: &[u8], pid: u32) -> Vec<Event> {
++        let mut file = tempfile::tempfile().unwrap();
++        file.write_all(content).unwrap();
++        file.rewind().unwrap();
++        let mut events = Vec::new();
++        relay_report(file, pid, |event| {
++            events.push(event);
++            Ok(())
++        })
++        .await
++        .unwrap();
++        events
++    }
++
++    #[tokio::test]
++    async fn relays_error_before_terminal_result() {
++        let mut records = Vec::new();
++        writeln!(
++            records,
++            "{}",
++            r#"{"kind":"log","level":"error","message":"启动游戏失败"}"#
++        )
++        .unwrap();
++        writeln!(
++            records,
++            "{}",
++            r#"{"kind":"finished","result":"startFailed"}"#
++        )
++        .unwrap();
++        let events = collect_report(&records, std::process::id()).await;
++        assert!(matches!(&events[..], [
++            Event::Log { level, message },
++            Event::Finished { result: RunResult::StartFailed, .. },
++        ] if level == "error" && message == "启动游戏失败"));
++    }
++
++    #[tokio::test]
++    async fn missing_process_with_partial_record_reports_interruption() {
++        let events = collect_report(br#"{"kind":"log""#, 0).await;
++        assert!(matches!(&events[..], [Event::Interrupted]));
++    }
++}
+diff --git a/src/utils/childSessionRelay.ts b/src/utils/childSessionRelay.ts
+new file mode 100644
+index 0000000..5a3ac7b
+--- /dev/null
++++ b/src/utils/childSessionRelay.ts
+@@ -0,0 +1,87 @@
++import { Channel, invoke } from '@tauri-apps/api/core';
++import type { LogType } from '@/stores/types';
++import { redactLogText } from '@/utils/logSecrets';
++import type { TFunction } from 'i18next';
++
++type RunResult = 'startFailed' | 'failed' | 'succeeded' | 'stopped';
++type ReportEvent =
++  | { kind: 'log'; level: LogType; message: string }
++  | { kind: 'finished'; result: RunResult; detail?: string };
++type HostEvent =
++  | ReportEvent
++  | { kind: 'launched' }
++  | { kind: 'interrupted' }
++  | { kind: 'monitorFailed'; detail: string };
++
++let reportedInstanceId: string | undefined;
++let pendingWrite = Promise.resolve();
++let reportFinished = false;
++
++export function setChildSessionLogInstance(instanceId: string) {
++  reportedInstanceId = instanceId;
++}
++
++function appendReport(event: ReportEvent) {
++  const write = pendingWrite.then(() => invoke<void>('write_child_session_event', { event }));
++  pendingWrite = write.catch((err) => console.error('Desktop Session report write failed:', err));
++  return write;
++}
++
++export function relayChildSessionLog(instanceId: string, level: LogType, message: string) {
++  if (instanceId === reportedInstanceId && !reportFinished) {
++    void appendReport({ kind: 'log', level, message });
++  }
++}
++
++export async function finishChildSessionReport(result: RunResult, detail?: string) {
++  if (reportFinished) return;
++  reportFinished = true;
++  await appendReport({ kind: 'finished', result, detail: detail && redactLogText(detail) });
++}
++
++const logTypes: readonly LogType[] = ['info', 'success', 'warning', 'error', 'agent', 'focus'];
++
++export async function startChildSession(
++  instanceId: string,
++  config: unknown,
++  t: TFunction,
++  addLog: (log: { type: LogType; message: string }) => void,
++) {
++  const onEvent = new Channel<HostEvent>((event) => {
++    if (event.kind === 'launched') {
++      addLog({ type: 'info', message: t('settings.childSessionStarted') });
++      return;
++    }
++
++    let type: LogType;
++    let message: string;
++    switch (event.kind) {
++      case 'log':
++        type = logTypes.includes(event.level) ? event.level : 'info';
++        message = event.message;
++        break;
++      case 'finished':
++        type =
++          event.result === 'succeeded'
++            ? 'success'
++            : event.result === 'stopped'
++              ? 'warning'
++              : 'error';
++        message = t(`settings.childSessionResult.${event.result}`);
++        if (event.detail) message += ` ${event.detail}`;
++        break;
++      case 'interrupted':
++        type = 'error';
++        message = t('settings.childSessionInterrupted');
++        break;
++      case 'monitorFailed':
++        type = 'error';
++        message = t('settings.childSessionMonitorFailed', { error: event.detail });
++        break;
++    }
++    addLog({ type, message: t('settings.childSessionLog', { message }) });
++  });
++
++  const runId = crypto.randomUUID().replaceAll('-', '');
++  await invoke('start_in_child_session', { instanceId, config, runId, onEvent });
++}
