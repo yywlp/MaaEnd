@@ -387,10 +387,8 @@ jobs:
         with:
           node-version: '24'
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         if: matrix.os == 'win' && matrix.arch == 'x86_64'
-        with:
-          version: '10'
 
       - uses: dtolnay/rust-toolchain@stable
         if: matrix.os == 'win' && matrix.arch == 'x86_64'
