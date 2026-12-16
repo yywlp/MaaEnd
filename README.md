@@ -49,7 +49,7 @@ Powered by [MaaFramework](https://github.com/MaaXYZ/MaaFramework) & [MXU](https:
 
 使用条件：
 
-- 该功能只做在 **Windows x64** 的发布包里；其余平台的发布包（Windows arm64 / Linux / macOS / Android）是原版 MaaEnd，不含子会话
+- 该功能只做在 **Windows x64** 发布包里：本仓库只发布 Windows x64 构建，不再构建其他平台（其他平台的安装包请到上游 [MaaEnd](https://github.com/MaaEnd/MaaEnd/releases) 下载，不含子会话）
 - 需要 **管理员权限** 启动
 - 需要 **Windows 10/11 专业版及以上**（家庭版不支持子会话）
 
@@ -59,7 +59,7 @@ Powered by [MaaFramework](https://github.com/MaaXYZ/MaaFramework) & [MXU](https:
 
 ### 构建
 
-Windows x64 的子会话客户端见 [tools/child-session/Build-WindowsChildSession.ps1](tools/child-session/Build-WindowsChildSession.ps1)；其他平台走上游构建流程，详见 [tools/child-session/RESTORE.md](tools/child-session/RESTORE.md)。
+子会话的 Windows x64 客户端构建见 [tools/child-session/Build-WindowsChildSession.ps1](tools/child-session/Build-WindowsChildSession.ps1)（CI 也只构建 Windows x64，见 [.github/workflows/install.yml](.github/workflows/install.yml)）；其他平台走上游构建流程，详见 [tools/child-session/RESTORE.md](tools/child-session/RESTORE.md)。
 
 ---
 
