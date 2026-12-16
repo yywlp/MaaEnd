@@ -207,9 +207,10 @@ jobs:
   build_and_install:
     needs: meta
     strategy:
+      # 本 fork 只发布 Windows x64 的子会话构建，其他平台的原版包由上游 MaaEnd 发布
       matrix:
-        os: [win, macos, linux]
-        arch: [aarch64, x86_64]
+        os: [win]
+        arch: [x86_64]
       fail-fast: false
     runs-on: ${{ matrix.os == 'win' && 'windows-latest' || (matrix.os == 'macos' && 'macos-latest' || 'ubuntu-latest') }}
     env:
@@ -448,169 +449,12 @@ jobs:
           path: install/cloud-shell
           retention-days: 90
 
-  package_linux_tarball:
-    needs: [meta, build_and_install]
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        arch: [aarch64, x86_64]
-      fail-fast: false
-
-    steps:
-      - name: Download Linux artifact
-        uses: actions/download-artifact@v7
-        with:
-          name: MaaEnd-linux-${{ matrix.arch }}-intermediate
-          path: "install"
-
-      - name: Repackage as tar.gz
-        shell: bash
-        run: |
-          # 给可执行文件添加执行权限
-          if [[ -f install/MaaEnd ]]; then
-            chmod +x install/MaaEnd
-          fi
-          if [[ -f install/agent/go-service ]]; then
-            chmod +x install/agent/go-service
-          fi
-          if [[ -f install/agent/cpp-algo ]]; then
-            chmod +x install/agent/cpp-algo
-          fi
-          # 给 maafw 目录下的可执行文件添加权限
-          find install/maafw -type f -name "Maa*" ! -name "*.so" -exec chmod +x {} \;
-
-          # 打包为 tar.gz
-          cd install
-          tar -czvf ../MaaEnd-linux-${{ matrix.arch }}.tar.gz .
-
-      - uses: actions/upload-artifact@v6
-        with:
-          name: MaaEnd-linux-${{ matrix.arch }}-tarball
-          path: "MaaEnd-linux-${{ matrix.arch }}.tar.gz"
-
-  package_macos_dmg:
-    needs: [meta, build_and_install]
-    # x86_64 腿走 Intel 池（macos-15-intel），避开 macos-latest(arm64) 池的抢占
-    runs-on: ${{ matrix.arch == 'x86_64' && 'macos-15-intel' || 'macos-latest' }}
-    strategy:
-      matrix:
-        arch: [aarch64, x86_64]
-      fail-fast: false
-
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Download macOS artifact
-        uses: actions/download-artifact@v7
-        with:
-          name: MaaEnd-macos-${{ matrix.arch }}-intermediate
-          path: "install"
-
-      - name: Update mirrorchyan_rid for macOS
-        shell: bash
-        run: |
-          # 更新 interface.json 中的 mirrorchyan_rid 为 MaaEnd_exec
-          jq --indent 4 '.mirrorchyan_rid = "MaaEnd_exec"' install/interface.json > install/interface.json.tmp
-          mv install/interface.json.tmp install/interface.json
-          echo "Updated mirrorchyan_rid to MaaEnd_exec"
-          cat install/interface.json | grep mirrorchyan_rid
-
-      - name: Package DMG
-        shell: bash
-        run: |
-          brew install create-dmg
-
-          # Prepare Icon
-          mkdir MaaEnd.iconset
-          sips -z 16 16     assets/locales/MaaEnd-Tiny.png --out MaaEnd.iconset/icon_16x16.png
-          sips -z 32 32     assets/locales/MaaEnd-Tiny.png --out MaaEnd.iconset/icon_16x16@2x.png
-          sips -z 32 32     assets/locales/MaaEnd-Tiny.png --out MaaEnd.iconset/icon_32x32.png
-          sips -z 64 64     assets/locales/MaaEnd-Tiny.png --out MaaEnd.iconset/icon_32x32@2x.png
-          sips -z 128 128   assets/locales/MaaEnd-Tiny.png --out MaaEnd.iconset/icon_128x128.png
-          sips -z 256 256   assets/locales/MaaEnd-Tiny.png --out MaaEnd.iconset/icon_128x128@2x.png
-          sips -z 256 256   assets/locales/MaaEnd-Tiny.png --out MaaEnd.iconset/icon_256x256.png
-          sips -z 512 512   assets/locales/MaaEnd-Tiny.png --out MaaEnd.iconset/icon_256x256@2x.png
-          sips -z 512 512   assets/locales/MaaEnd-Tiny.png --out MaaEnd.iconset/icon_512x512.png
-          sips -z 1024 1024 assets/locales/MaaEnd-Tiny.png --out MaaEnd.iconset/icon_512x512@2x.png
-          iconutil -c icns MaaEnd.iconset -o maaend.icns
-
-          # Prepare App Bundle
-          APP_NAME="MaaEnd.app"
-          mkdir -p "$APP_NAME/Contents/MacOS"
-          mkdir -p "$APP_NAME/Contents/Resources"
-          cp maaend.icns "$APP_NAME/Contents/Resources/"
-          cp -r install/* "$APP_NAME/Contents/MacOS/"
-          FULL_VERSION="${{ needs.meta.outputs.tag }}"
-          SHORT_VERSION=$(echo "$FULL_VERSION" | sed -E 's/-.*//')
-
-          cat > "$APP_NAME/Contents/Info.plist" <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-              <key>CFBundleInfoDictionaryVersion</key>
-              <string>6.0</string>
-              <key>CFBundleExecutable</key>
-              <string>MaaEnd</string>
-              <key>CFBundleIconFile</key>
-              <string>maaend.icns</string>
-              <key>CFBundleIdentifier</key>
-              <string>com.maaend.app</string>
-              <key>CFBundleName</key>
-              <string>MaaEnd</string>
-              <key>CFBundlePackageType</key>
-              <string>APPL</string>
-              <key>CFBundleShortVersionString</key>
-              <string>$SHORT_VERSION</string>
-              <key>CFBundleVersion</key>
-              <string>$FULL_VERSION</string>
-              <key>LSMinimumSystemVersion</key>
-              <string>10.13</string>
-          </dict>
-          </plist>
-          EOF
-
-          chmod +x "$APP_NAME/Contents/MacOS/MaaEnd"
-          if [[ -f "$APP_NAME/Contents/MacOS/agent/go-service" ]]; then
-            chmod +x "$APP_NAME/Contents/MacOS/agent/go-service"
-          fi
-          if [[ -f "$APP_NAME/Contents/MacOS/agent/cpp-algo" ]]; then
-            chmod +x "$APP_NAME/Contents/MacOS/agent/cpp-algo"
-          fi
-          codesign --force --deep --sign - "$APP_NAME"
-
-          create-dmg \
-            --filesystem APFS \
-            --volname "MaaEnd Installer" \
-            --volicon "maaend.icns" \
-            --window-pos 200 120 \
-            --window-size 800 400 \
-            --icon-size 100 \
-            --icon "$APP_NAME" 200 190 \
-            --hide-extension "$APP_NAME" \
-            --app-drop-link 600 185 \
-            "MaaEnd.dmg" \
-            "$APP_NAME"
-
-      - name: Verify app signature in DMG
-        shell: bash
-        run: |
-          mount_point="$(mktemp -d "$RUNNER_TEMP/maaend-dmg-check.XXXXXX")"
-          hdiutil attach -readonly -nobrowse -mountpoint "$mount_point" MaaEnd.dmg
-          trap 'hdiutil detach "$mount_point"' EXIT
-          codesign --verify --deep --strict --verbose=2 "$mount_point/MaaEnd.app"
-
-      - uses: actions/upload-artifact@v6
-        with:
-          name: MaaEnd-macos-${{ matrix.arch }}-dmg
-          path: "MaaEnd.dmg"
-
   package_win_zip:
     needs: [meta, build_and_install]
     runs-on: windows-latest
     strategy:
       matrix:
-        arch: [aarch64, x86_64]
+        arch: [x86_64]
       fail-fast: false
 
     steps:
@@ -686,7 +530,7 @@ jobs:
     needs: meta
     runs-on: ubuntu-latest
     outputs:
-      release_body: ${{ steps.git-cliff.outputs.content }}
+      release_body: ${{ steps.release-body.outputs.body }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -707,21 +551,35 @@ jobs:
           OUTPUT: CHANGES.md
           GITHUB_REPO: ${{ github.repository }}
 
-  # 正式版的 Android APK：与桌面包同一 tag、同一 MaaFramework 版本，一起进 Release
-  android:
-    if: ${{ needs.meta.outputs.is_release == 'true' }}
-    needs: meta
-    uses: ./.github/workflows/android.yml
-    with:
-      assemble: release
-      ref: ${{ github.event.inputs.ref || github.ref }}
-      tag: ${{ needs.meta.outputs.tag }}
-      maafw_version: ${{ needs.meta.outputs.maafw_version }}
-    secrets: inherit
+      # fork 的 tag 形如 v3.5.0-childsession，对应的说明应是上游 MaaEnd v3.5.0 的 release notes。
+      # git-cliff 在 fork 上挑不出版本，所以上游有同名正式版 release 时直接采用上游说明，
+      # 取不到才退回 git-cliff 的结果。
+      - name: Build release body
+        id: release-body
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          base="${TAG%%-*}"
+          if body="$(gh api "repos/MaaEnd/MaaEnd/releases/tags/$base" --jq .body 2>/dev/null)" && [ -n "$body" ]; then
+            {
+              echo "> 本发布基于上游 [MaaEnd $base](https://github.com/MaaEnd/MaaEnd/releases/tag/$base) 构建，Windows x64 发布包额外内置「子会话」功能；以下为上游 $base 的更新说明。"
+              echo
+              printf '%s\n' "$body"
+            } > release-body.md
+          else
+            cp CHANGES.md release-body.md
+          fi
+          {
+            echo 'body<<RELEASE_BODY_EOF'
+            cat release-body.md
+            echo
+            echo 'RELEASE_BODY_EOF'
+          } >> "$GITHUB_OUTPUT"
 
   release:
     if: ${{ needs.meta.outputs.is_release == 'true' }}
-    needs: [meta, package_linux_tarball, package_macos_dmg, package_win_zip, changelog, android]
+    needs: [meta, package_win_zip, changelog]
     runs-on: ubuntu-latest
     # fork 上仓库默认 GITHUB_TOKEN 可能只有 read，action-gh-release 需要 contents: write
     permissions:
@@ -730,21 +588,6 @@ jobs:
       - uses: actions/download-artifact@v7
         with:
           pattern: MaaEnd-*-zip
-          path: artifacts
-
-      - uses: actions/download-artifact@v7
-        with:
-          pattern: MaaEnd-*-tarball
-          path: artifacts
-
-      - uses: actions/download-artifact@v7
-        with:
-          pattern: MaaEnd-*-dmg
-          path: artifacts
-
-      - uses: actions/download-artifact@v7
-        with:
-          pattern: MaaEnd-android-*-release
           path: artifacts
 
       - name: Prepare release artifacts
@@ -757,24 +600,6 @@ jobs:
               mv "$f" "${name}-${{ needs.meta.outputs.tag }}.zip"
             fi
           done
-          # 重命名 linux tar.gz 文件，添加版本号
-          for f in MaaEnd-linux-*-tarball/MaaEnd-linux-*.tar.gz; do
-            if [[ -f "$f" ]]; then
-              name=$(basename "$f" .tar.gz)
-              mv "$f" "${name}-${{ needs.meta.outputs.tag }}.tar.gz"
-            fi
-          done
-          # 重命名 dmg 文件，添加版本号
-          for f in MaaEnd-*-dmg/MaaEnd.dmg; do
-            if [[ -f "$f" ]]; then
-              dir=$(dirname "$f")
-              # 从目录名提取 arch (例如 MaaEnd-macos-aarch64-dmg -> macos-aarch64)
-              arch=$(echo "$dir" | sed 's/MaaEnd-//' | sed 's/-dmg//')
-              mv "$f" "MaaEnd-${arch}-${{ needs.meta.outputs.tag }}.dmg"
-            fi
-          done
-          # APK 在 android.yml 里已按最终文件名命名，只需移出 artifact 目录
-          mv MaaEnd-android-*-release/*.apk .
           # 清理空目录
           rm -rf MaaEnd-*/
           ls -la
@@ -806,7 +631,7 @@ jobs:
 
   sentry_release:
     if: ${{ needs.meta.outputs.is_release == 'true' && github.repository_owner == 'MaaEnd' }}
-    needs: [meta, release, android]
+    needs: [meta, release]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -819,7 +644,6 @@ jobs:
         env:
           MAAEND_VERSION: ${{ needs.meta.outputs.tag }}
           MXU_VERSION: ${{ needs.meta.outputs.mxu_version }}
-          MAFW_APP_VERSION: ${{ needs.android.outputs.mafw_app_version }}
         run: |
           release="MXU@${MXU_VERSION#v}+MaaEnd@$MAAEND_VERSION"
           echo "release=$release" | tee -a "$GITHUB_OUTPUT"
@@ -841,19 +665,6 @@ jobs:
           ignore_missing: true
           ignore_empty: true
 
-      # 外壳代码在 Aliothmoon/MaaFwApp，本仓库只 pin 一个 commit，没有可自动关联的
-      # 提交范围，所以只登记 release / deploy，不设 commits
-      - name: Create Android Sentry release
-        if: steps.sentry_release.outputs.android_release != ''
-        uses: getsentry/action-release@v3
-        env:
-          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-          SENTRY_ORG: maaend
-          SENTRY_PROJECT: rust
-        with:
-          environment: ${{ needs.meta.outputs.is_prerelease == 'true' && 'beta' || 'stable' }}
-          release: ${{ steps.sentry_release.outputs.android_release }}
-          set_commits: skip
 
   # 正式稳定版全部产物上传完成后，触发官网重新构建部署；不传 release_tag，
   # 由官网自动按 SemVer 为各平台/架构选取最新稳定版（避免旧版滞后重试回退）
