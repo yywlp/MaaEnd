@@ -594,7 +594,9 @@ jobs:
         run: |
           cd artifacts
           # 重命名 win zip 文件，添加版本号
-          for f in MaaEnd-win-*-zip/MaaEnd-win-*.zip; do
+          # （download-artifact 用 pattern 匹配到单个 artifact 时会直接摊平到当前目录，
+          #  多个 artifact 时才各自套一层 artifact 名目录，两种布局都要兼容）
+          for f in MaaEnd-win-*.zip MaaEnd-win-*-zip/MaaEnd-win-*.zip; do
             if [[ -f "$f" ]]; then
               name=$(basename "$f" .zip)
               mv "$f" "${name}-${{ needs.meta.outputs.tag }}.zip"
