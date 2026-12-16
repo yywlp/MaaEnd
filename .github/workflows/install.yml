@@ -208,10 +208,10 @@ jobs:
     needs: meta
     strategy:
       matrix:
-        os: [win, linux]
+        os: [win, macos, linux]
         arch: [aarch64, x86_64]
       fail-fast: false
-    runs-on: ${{ matrix.os == 'win' && 'windows-latest' || 'ubuntu-latest' }}
+    runs-on: ${{ matrix.os == 'win' && 'windows-latest' || (matrix.os == 'macos' && 'macos-latest' || 'ubuntu-latest') }}
     env:
       CCACHE_DIR: ${{ github.workspace }}/.cache/ccache
       CCACHE_MAXSIZE: 1G
@@ -233,6 +233,13 @@ jobs:
         run: |
           sudo apt-get update -y
           sudo apt-get install -y ninja-build cmake ccache
+
+      - name: Install macOS dependencies
+        if: matrix.os == 'macos'
+        run: |
+          brew list ninja >/dev/null 2>&1 || brew install ninja
+          brew list cmake >/dev/null 2>&1 || brew install cmake
+          brew list ccache >/dev/null 2>&1 || brew install ccache
 
       - name: Setup Windows 10 SDK
         if: matrix.os == 'win'
@@ -278,7 +285,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          uv run tools/maadeps-download.py ${{ matrix.arch == 'x86_64' && 'x64' || 'arm64' }}-${{ matrix.os == 'win' && 'windows' || 'linux' }}
+          uv run tools/maadeps-download.py ${{ matrix.arch == 'x86_64' && 'x64' || 'arm64' }}-${{ matrix.os == 'win' && 'windows' || (matrix.os == 'macos' && 'osx' || 'linux') }}
 
       - name: Save MaaDeps
         # 仅非 PR 保存: 避免每个 PR 各囤一份快照撑爆 10GB 上限
@@ -357,6 +364,9 @@ jobs:
               cp downloads/MXU/mxu.exe install/MaaEnd.exe
             elif [[ -f downloads/MXU/mxu ]]; then
               cp downloads/MXU/mxu install/MaaEnd
+            elif [[ -f downloads/MXU/mxu.app/Contents/MacOS/mxu ]]; then
+              # MXU v2.10.0 起 macOS 包改为 mxu.app 布局
+              cp downloads/MXU/mxu.app/Contents/MacOS/mxu install/MaaEnd
             fi
           fi
 
@@ -478,6 +488,122 @@ jobs:
           name: MaaEnd-linux-${{ matrix.arch }}-tarball
           path: "MaaEnd-linux-${{ matrix.arch }}.tar.gz"
 
+  package_macos_dmg:
+    needs: [meta, build_and_install]
+    runs-on: macos-latest
+    strategy:
+      matrix:
+        arch: [aarch64, x86_64]
+      fail-fast: false
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Download macOS artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: MaaEnd-macos-${{ matrix.arch }}-intermediate
+          path: "install"
+
+      - name: Update mirrorchyan_rid for macOS
+        shell: bash
+        run: |
+          # 更新 interface.json 中的 mirrorchyan_rid 为 MaaEnd_exec
+          jq --indent 4 '.mirrorchyan_rid = "MaaEnd_exec"' install/interface.json > install/interface.json.tmp
+          mv install/interface.json.tmp install/interface.json
+          echo "Updated mirrorchyan_rid to MaaEnd_exec"
+          cat install/interface.json | grep mirrorchyan_rid
+
+      - name: Package DMG
+        shell: bash
+        run: |
+          brew install create-dmg
+
+          # Prepare Icon
+          mkdir MaaEnd.iconset
+          sips -z 16 16     assets/locales/MaaEnd-Tiny.png --out MaaEnd.iconset/icon_16x16.png
+          sips -z 32 32     assets/locales/MaaEnd-Tiny.png --out MaaEnd.iconset/icon_16x16@2x.png
+          sips -z 32 32     assets/locales/MaaEnd-Tiny.png --out MaaEnd.iconset/icon_32x32.png
+          sips -z 64 64     assets/locales/MaaEnd-Tiny.png --out MaaEnd.iconset/icon_32x32@2x.png
+          sips -z 128 128   assets/locales/MaaEnd-Tiny.png --out MaaEnd.iconset/icon_128x128.png
+          sips -z 256 256   assets/locales/MaaEnd-Tiny.png --out MaaEnd.iconset/icon_128x128@2x.png
+          sips -z 256 256   assets/locales/MaaEnd-Tiny.png --out MaaEnd.iconset/icon_256x256.png
+          sips -z 512 512   assets/locales/MaaEnd-Tiny.png --out MaaEnd.iconset/icon_256x256@2x.png
+          sips -z 512 512   assets/locales/MaaEnd-Tiny.png --out MaaEnd.iconset/icon_512x512.png
+          sips -z 1024 1024 assets/locales/MaaEnd-Tiny.png --out MaaEnd.iconset/icon_512x512@2x.png
+          iconutil -c icns MaaEnd.iconset -o maaend.icns
+
+          # Prepare App Bundle
+          APP_NAME="MaaEnd.app"
+          mkdir -p "$APP_NAME/Contents/MacOS"
+          mkdir -p "$APP_NAME/Contents/Resources"
+          cp maaend.icns "$APP_NAME/Contents/Resources/"
+          cp -r install/* "$APP_NAME/Contents/MacOS/"
+          FULL_VERSION="${{ needs.meta.outputs.tag }}"
+          SHORT_VERSION=$(echo "$FULL_VERSION" | sed -E 's/-.*//')
+
+          cat > "$APP_NAME/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>CFBundleInfoDictionaryVersion</key>
+              <string>6.0</string>
+              <key>CFBundleExecutable</key>
+              <string>MaaEnd</string>
+              <key>CFBundleIconFile</key>
+              <string>maaend.icns</string>
+              <key>CFBundleIdentifier</key>
+              <string>com.maaend.app</string>
+              <key>CFBundleName</key>
+              <string>MaaEnd</string>
+              <key>CFBundlePackageType</key>
+              <string>APPL</string>
+              <key>CFBundleShortVersionString</key>
+              <string>$SHORT_VERSION</string>
+              <key>CFBundleVersion</key>
+              <string>$FULL_VERSION</string>
+              <key>LSMinimumSystemVersion</key>
+              <string>10.13</string>
+          </dict>
+          </plist>
+          EOF
+
+          chmod +x "$APP_NAME/Contents/MacOS/MaaEnd"
+          if [[ -f "$APP_NAME/Contents/MacOS/agent/go-service" ]]; then
+            chmod +x "$APP_NAME/Contents/MacOS/agent/go-service"
+          fi
+          if [[ -f "$APP_NAME/Contents/MacOS/agent/cpp-algo" ]]; then
+            chmod +x "$APP_NAME/Contents/MacOS/agent/cpp-algo"
+          fi
+          codesign --force --deep --sign - "$APP_NAME"
+
+          create-dmg \
+            --filesystem APFS \
+            --volname "MaaEnd Installer" \
+            --volicon "maaend.icns" \
+            --window-pos 200 120 \
+            --window-size 800 400 \
+            --icon-size 100 \
+            --icon "$APP_NAME" 200 190 \
+            --hide-extension "$APP_NAME" \
+            --app-drop-link 600 185 \
+            "MaaEnd.dmg" \
+            "$APP_NAME"
+
+      - name: Verify app signature in DMG
+        shell: bash
+        run: |
+          mount_point="$(mktemp -d "$RUNNER_TEMP/maaend-dmg-check.XXXXXX")"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_point" MaaEnd.dmg
+          trap 'hdiutil detach "$mount_point"' EXIT
+          codesign --verify --deep --strict --verbose=2 "$mount_point/MaaEnd.app"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: MaaEnd-macos-${{ matrix.arch }}-dmg
+          path: "MaaEnd.dmg"
+
   package_win_zip:
     needs: [meta, build_and_install]
     runs-on: windows-latest
@@ -594,7 +720,7 @@ jobs:
 
   release:
     if: ${{ needs.meta.outputs.is_release == 'true' }}
-    needs: [meta, package_linux_tarball, package_win_zip, changelog, android]
+    needs: [meta, package_linux_tarball, package_macos_dmg, package_win_zip, changelog, android]
     runs-on: ubuntu-latest
     # fork 上仓库默认 GITHUB_TOKEN 可能只有 read，action-gh-release 需要 contents: write
     permissions:
@@ -608,6 +734,11 @@ jobs:
       - uses: actions/download-artifact@v7
         with:
           pattern: MaaEnd-*-tarball
+          path: artifacts
+
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: MaaEnd-*-dmg
           path: artifacts
 
       - uses: actions/download-artifact@v7
@@ -630,6 +761,15 @@ jobs:
             if [[ -f "$f" ]]; then
               name=$(basename "$f" .tar.gz)
               mv "$f" "${name}-${{ needs.meta.outputs.tag }}.tar.gz"
+            fi
+          done
+          # 重命名 dmg 文件，添加版本号
+          for f in MaaEnd-*-dmg/MaaEnd.dmg; do
+            if [[ -f "$f" ]]; then
+              dir=$(dirname "$f")
+              # 从目录名提取 arch (例如 MaaEnd-macos-aarch64-dmg -> macos-aarch64)
+              arch=$(echo "$dir" | sed 's/MaaEnd-//' | sed 's/-dmg//')
+              mv "$f" "MaaEnd-${arch}-${{ needs.meta.outputs.tag }}.dmg"
             fi
           done
           # APK 在 android.yml 里已按最终文件名命名，只需移出 artifact 目录
