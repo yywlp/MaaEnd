@@ -1,35 +1,3 @@
-<!-- markdownlint-disable MD033 MD041 -->
-<p align="center">
-  <img alt="LOGO" src="./docs/images/MaaEnd-Tiny-512.png" width="256" height="256" />
-</p>
-
-<div align="center">
-
-# MaaEnd
-
-<!-- prettier-ignore-start -->
-<!-- markdownlint-disable-next-line MD036 -->
-_✨ MAA 终末地小助手 ✨_
-<!-- prettier-ignore-end -->
-
-[![Pipeline](https://img.shields.io/badge/Pipeline-%23876f69?logo=paddypower&logoColor=%23FFFFFF)](https://github.com/MaaXYZ/MaaFramework)
-[![C++](https://img.shields.io/badge/C%2B%2B-00599C?logo=cplusplus)](https://github.com/MaaEnd/MaaEnd/tree/v2/agent/cpp-algo)
-[![Go](https://img.shields.io/badge/Go-007d9c?logo=go)](https://github.com/MaaEnd/MaaEnd/tree/v2/agent/go-service)
-[![license](https://img.shields.io/github/license/MaaEnd/MaaEnd)](https://github.com/MaaEnd/MaaEnd/blob/v2/LICENSE)
-[![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-blueviolet)](https://maaend.com/)
-[![release](https://img.shields.io/github/v/release/MaaEnd/MaaEnd?label=release)](https://github.com/MaaEnd/MaaEnd/releases)
-[![downloads](https://img.shields.io/github/downloads/MaaEnd/MaaEnd/latest/total)](https://github.com/MaaEnd/MaaEnd/releases/latest)
-[![stars](https://img.shields.io/github/stars/MaaEnd/MaaEnd?style=flat)](https://github.com/MaaEnd/MaaEnd/stargazers)
-[![commit activity](https://img.shields.io/github/commit-activity/m/MaaEnd/MaaEnd)](https://github.com/MaaEnd/MaaEnd/commits/v2)
-
-Powered by [MaaFramework](https://github.com/MaaXYZ/MaaFramework) & [MXU](https://github.com/MistEO/MXU) & [MaaFwApp](https://github.com/Aliothmoon/MaaFwApp)
-
-绝赞开发中 🎉……
-
-[简体中文](https://github.com/MaaEnd/MaaEnd/blob/v2/README.md) | [English](https://github.com/MaaEnd/MaaEnd/blob/v2/README.en.md)
-
-</div>
-
 ## 🧩 个人修改说明
 
 本仓库是 [MaaEnd/MaaEnd](https://github.com/MaaEnd/MaaEnd) 的**个人 fork**，只加了下面这些功能，**不会向上游提交 PR**，也不保证跟上上游更新。
@@ -62,6 +30,38 @@ Powered by [MaaFramework](https://github.com/MaaXYZ/MaaFramework) & [MXU](https:
 子会话的 Windows x64 客户端构建见 [tools/child-session/Build-WindowsChildSession.ps1](tools/child-session/Build-WindowsChildSession.ps1)（CI 也只构建 Windows x64，见 [.github/workflows/install.yml](.github/workflows/install.yml)）；其他平台走上游构建流程，详见 [tools/child-session/RESTORE.md](tools/child-session/RESTORE.md)。
 
 ---
+
+<!-- markdownlint-disable MD033 MD041 -->
+<p align="center">
+  <img alt="LOGO" src="./docs/images/MaaEnd-Tiny-512.png" width="256" height="256" />
+</p>
+
+<div align="center">
+
+# MaaEnd
+
+<!-- prettier-ignore-start -->
+<!-- markdownlint-disable-next-line MD036 -->
+_✨ MAA 终末地小助手 ✨_
+<!-- prettier-ignore-end -->
+
+[![Pipeline](https://img.shields.io/badge/Pipeline-%23876f69?logo=paddypower&logoColor=%23FFFFFF)](https://github.com/MaaXYZ/MaaFramework)
+[![C++](https://img.shields.io/badge/C%2B%2B-00599C?logo=cplusplus)](https://github.com/MaaEnd/MaaEnd/tree/v2/agent/cpp-algo)
+[![Go](https://img.shields.io/badge/Go-007d9c?logo=go)](https://github.com/MaaEnd/MaaEnd/tree/v2/agent/go-service)
+[![license](https://img.shields.io/github/license/MaaEnd/MaaEnd)](https://github.com/MaaEnd/MaaEnd/blob/v2/LICENSE)
+[![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-blueviolet)](https://maaend.com/)
+[![release](https://img.shields.io/github/v/release/MaaEnd/MaaEnd?label=release)](https://github.com/MaaEnd/MaaEnd/releases)
+[![downloads](https://img.shields.io/github/downloads/MaaEnd/MaaEnd/latest/total)](https://github.com/MaaEnd/MaaEnd/releases/latest)
+[![stars](https://img.shields.io/github/stars/MaaEnd/MaaEnd?style=flat)](https://github.com/MaaEnd/MaaEnd/stargazers)
+[![commit activity](https://img.shields.io/github/commit-activity/m/MaaEnd/MaaEnd)](https://github.com/MaaEnd/MaaEnd/commits/v2)
+
+Powered by [MaaFramework](https://github.com/MaaXYZ/MaaFramework) & [MXU](https://github.com/MistEO/MXU) & [MaaFwApp](https://github.com/Aliothmoon/MaaFwApp)
+
+绝赞开发中 🎉……
+
+[简体中文](https://github.com/MaaEnd/MaaEnd/blob/v2/README.md) | [English](https://github.com/MaaEnd/MaaEnd/blob/v2/README.en.md)
+
+</div>
 
 ## 📖 使用须知
 
