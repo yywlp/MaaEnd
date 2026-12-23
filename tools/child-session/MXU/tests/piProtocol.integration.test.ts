@@ -57,7 +57,72 @@ test('controller version errors retain the required prerelease version', () => {
   );
 });
 
-test('instance config preserves local transports without changing the PI controller', (t) => {
+test('Win32 按 PI 区分鼠标、键盘和截图方式，仅省略字段时使用默认值', () => {
+  const build = (win32: import('../src/types/interface.ts').Win32Config) => {
+    const config = controllers.buildDesktopWindowControllerConfig(
+      { name: 'Desktop', type: 'Win32', win32 },
+      42,
+    );
+    assert.ok(config?.type === 'Win32');
+    return [config.mouse_method, config.keyboard_method, config.screencap_method];
+  };
+  assert.deepEqual(build({}), [1, 1, 2]);
+  for (const [method, value] of Object.entries({
+    Seize: 1,
+    SendMessage: 2,
+    PostMessage: 4,
+    LegacyEvent: 8,
+    SendMessageWithCursorPos: 32,
+    PostMessageWithCursorPos: 64,
+    SendMessageWithWindowPos: 128,
+    PostMessageWithWindowPos: 256,
+    Interception: 512,
+  })) {
+    assert.deepEqual(build({ mouse: method, keyboard: method }), [value, value, 2]);
+  }
+  assert.deepEqual(build({ mouse: 'AnchoredTouch', keyboard: 'PostMessage' }), [1024, 4, 2]);
+  for (const [screencap, value] of Object.entries({
+    GDI: 1,
+    FramePool: 2,
+    DXGI_DesktopDup: 4,
+    DXGI_DesktopDup_Window: 8,
+    PrintWindow: 16,
+    ScreenDC: 32,
+    Foreground: 40,
+    Background: 18,
+  })) {
+    assert.deepEqual(build({ screencap }), [1, 1, value]);
+  }
+  for (const [field, value] of [
+    ['keyboard', 'AnchoredTouch'],
+    ['mouse', 'PostThreadMessage'],
+    ['mouse', ''],
+    ['keyboard', 'constructor'],
+    ['screencap', 'Unknown'],
+    ['screencap', ['GDI', 'FramePool']],
+  ] as const) {
+    assert.throws(
+      () => build({ [field]: value }),
+      (error) =>
+        maa.controllerErrorMessage(error) ===
+        i18n.t('controller.methodInvalid', { field: `win32.${field}` }),
+    );
+  }
+});
+
+test('Gamepad 只接受 PI 声明的单一截图方式', () => {
+  const build = (screencap: string) =>
+    controllers.buildDesktopWindowControllerConfig(
+      { type: 'Gamepad', name: 'Pad', gamepad: { window_regex: 'Game', screencap } },
+      42,
+    );
+  const config = build('PrintWindow');
+  assert.ok(config?.type === 'Gamepad');
+  assert.equal(config.screencap_method, 16);
+  assert.throws(() => build('Background'), /PI_CONTROLLER_METHOD_INVALID: gamepad.screencap/);
+});
+
+test('旧配置和最近关闭的实例移除连接覆盖项，保留原生设备与控制器', (t) => {
   Object.defineProperty(globalThis, 'document', {
     configurable: true,
     value: { documentElement: { classList: { toggle() {} }, style: { setProperty() {} } } },
@@ -75,86 +140,33 @@ test('instance config preserves local transports without changing the PI control
   const desktopId = app.getState().createInstance();
   app.getState().setSelectedController(phoneId, 'Phone');
   app.getState().setSelectedController(desktopId, 'Desktop');
-  app.getState().setInstanceSavedDevice(phoneId, {
-    adbDeviceName: 'Emulator',
-    localConnection: { type: 'HarmonyOS', serial: 'target' },
-  });
-  app.getState().setInstanceSavedDevice(desktopId, {
-    localConnection: { type: 'Win32ChildSession' },
-  });
-
   const snapshot = JSON.parse(JSON.stringify(store.captureConfigForDraft()));
-  const saved = [
-    [
-      'Phone',
-      { adbDeviceName: 'Emulator', localConnection: { type: 'HarmonyOS', serial: 'target' } },
-    ],
-    ['Desktop', { localConnection: { type: 'Win32ChildSession' } }],
-  ];
-  assert.deepEqual(
-    snapshot.instances.map((i: { controllerName: string; savedDevice: object }) => [
-      i.controllerName,
-      i.savedDevice,
-    ]),
-    saved,
-  );
-  snapshot.instances[0].savedDevice.localConnection.hdc_path = '/untrusted/path';
-  snapshot.instances[1].savedDevice.localConnection.connection = 'untrusted-provider';
-  app.getState().importConfig(snapshot);
-  assert.deepEqual(
-    app.getState().instances.map((i) => [i.controllerName, i.savedDevice]),
-    saved,
-  );
-});
-
-test('backend snapshots cannot finish local requests, and cancelled results cannot overwrite a retry', () => {
-  const app = store.useAppStore;
-  const id = app.getState().createInstance();
-  const first = app.getState().beginLocalConnectionAttempt(id)!;
-  const nativeSnapshot = {
-    cachedAdbDevices: [],
-    cachedWin32Windows: [],
-    cachedWlrootsSockets: [],
-    cachedGamescopeInstances: [],
-    instances: {},
+  const phone = { adbDeviceName: 'Emulator', adbDeviceAddress: 'localhost:5555' };
+  snapshot.instances[0].savedDevice = {
+    ...phone,
+    localConnection: { type: 'HarmonyOS', serial: 'target' },
   };
-  app.getState().restoreBackendStates(nativeSnapshot);
-  assert.equal(app.getState().instanceConnectionStatus[id], 'Connecting');
-  app.getState().restoreBackendStates({
-    ...nativeSnapshot,
-    instances: { [id]: { connected: false, resourceLoaded: false, isRunning: false } },
-  });
-  assert.equal(app.getState().instanceConnectionStatus[id], 'Connecting');
-  app.getState().cancelLocalConnectionAttempt(id);
-  const retry = app.getState().beginLocalConnectionAttempt(id)!;
-  assert.equal(app.getState().finishLocalConnectionAttempt(id, first, 'Connected'), false);
-  assert.equal(app.getState().instanceConnectionStatus[id], 'Connecting');
-  assert.equal(app.getState().finishLocalConnectionAttempt(id, retry, 'Disconnected'), true);
-  assert.equal(app.getState().instanceConnectionStatus[id], 'Disconnected');
-  const success = app.getState().beginLocalConnectionAttempt(id)!;
-  assert.equal(app.getState().finishLocalConnectionAttempt(id, success, 'Connected'), true);
-  assert.equal(app.getState().instanceConnectionStatus[id], 'Connected');
-});
-
-test('closing an instance releases its RDP Provider without tearing down native connections', (t) => {
-  const app = store.useAppStore;
-  app.getState().setProjectInterface({
-    ...project(),
-    controller: [...project().controller, { name: 'Phone', type: 'Adb' }],
-  });
-  const rdp = app.getState().createInstance();
-  const switched = app.getState().createInstance();
-  const native = app.getState().createInstance();
-  for (const id of [rdp, switched]) {
-    app.getState().setInstanceSavedDevice(id, { localConnection: { type: 'Win32ChildSession' } });
-  }
-  app.getState().setSelectedController(switched, 'Phone');
-  const destroy = t.mock.method(maa.maaService, 'destroyInstance', async () => {});
-  for (const id of [rdp, switched, native]) app.getState().removeInstance(id);
+  snapshot.instances[1].savedDevice = {
+    localConnection: { type: 'Win32ChildSession' },
+    deferredWin32Target: true,
+  };
+  snapshot.recentlyClosed = [
+    {
+      ...snapshot.instances[1],
+      id: 'closed',
+      savedDevice: { windowName: 'Endfield', deferredWin32Target: true },
+    },
+  ];
+  app.getState().importConfig(snapshot);
+  const saved = store.captureConfigForDraft()!;
   assert.deepEqual(
-    destroy.mock.calls.map((call) => call.arguments),
-    [[rdp]],
+    saved.instances.map((i) => [i.controllerName, i.savedDevice]),
+    [
+      ['Phone', phone],
+      ['Desktop', undefined],
+    ],
   );
+  assert.deepEqual(saved.recentlyClosed?.[0].savedDevice, { windowName: 'Endfield' });
 });
 
 const project = () => ({
@@ -386,10 +398,6 @@ test('密码在日志和 JSON 转义文本中脱敏，预任务调用仍收到�
 });
 
 test('PI controller configuration reaches the v6 native controller interfaces', () => {
-  for (const version of [null, 'unknown', 'v5.16.1', 'v6.0.0-beta.4']) {
-    assert.equal(controllers.supportsDeferredWin32Target(version), false);
-  }
-  assert.equal(controllers.supportsDeferredWin32Target('v6.0.0'), true);
   const linux = (screencap: string, wlr_socket_path?: string) => ({
     name: 'Linux',
     type: 'Linux' as const,
@@ -413,18 +421,24 @@ test('PI controller configuration reaches the v6 native controller interfaces', 
   const fixedSocket = '/run/user/1000/wayland-1';
   for (const method of ['ExtImage', 'Weston']) {
     const fixed = linux(method, fixedSocket);
-    assert.equal(controllers.getLinuxDiscoveryNeeds(fixed).needWlrSocket, false);
+    assert.equal(controllers.getLinuxDiscoveryNeeds(fixed).needWlrSocket, method === 'Weston');
     for (const discovery of [{}, socket]) {
       const config = controllers.buildLinuxControllerConfig(fixed, discovery);
       assert.ok(config.type === 'Linux');
-      assert.equal(config.wlr_socket_path, fixedSocket);
-      assert.equal(config.weston_socket_path, method === 'Weston' ? fixedSocket : undefined);
-      assert.equal(controllers.getLinuxDeviceName(fixed, discovery), 'wayland-1');
+      const selected = 'wlrSocketPath' in discovery ? discovery.wlrSocketPath : undefined;
+      assert.equal(config.wlr_socket_path, method === 'Weston' ? selected : fixedSocket);
+      assert.equal(config.weston_socket_path, method === 'Weston' ? selected : undefined);
+      assert.equal(
+        controllers.getLinuxDeviceName(fixed, discovery),
+        method === 'Weston' ? selected || 'Linux' : 'wayland-1',
+      );
     }
   }
-  const win = controllers.buildDesktopWindowControllerConfig({ name: 'Win32', type: 'Win32' }, 0);
+  const desktop = { name: 'Win32', type: 'Win32' as const };
+  assert.equal(controllers.buildDesktopWindowControllerConfig(desktop, 0), null);
+  const win = controllers.buildDesktopWindowControllerConfig(desktop, 42);
   assert.ok(win?.type === 'Win32');
-  assert.equal(win.handle, 0);
+  assert.equal(win.handle, 42);
   const custom = controllers.buildCustomControllerConfig({
     type: 'Custom',
     name: 'Device',
@@ -433,4 +447,109 @@ test('PI controller configuration reaches the v6 native controller interfaces', 
   assert.ok(custom.type === 'Custom');
   assert.equal(custom.name, 'Device');
   assert.ok(!('library' in custom) && !('config' in custom));
+});
+
+test('PI v2.13 only allows deferred binding for an explicit, unfiltered Win32 declaration', () => {
+  const desktop = { name: 'desktop', type: 'Win32' as const, win32: { deferred_binding: true } };
+  assert.ok(controllers.connectsWithoutTarget(desktop));
+  assert.equal(controllers.buildProjectConnection(desktop)?.config.type, 'Win32Deferred');
+  for (const key of ['class_regex', 'window_regex']) {
+    assert.throws(
+      () =>
+        controllers.buildProjectConnection({ ...desktop, win32: { ...desktop.win32, [key]: '' } }),
+      /deferred_binding/,
+    );
+  }
+  assert.equal(controllers.buildProjectConnection({ name: 'desktop', type: 'Win32' }), null);
+  assert.equal(
+    controllers.buildProjectConnection({ name: 'desktop', type: 'Win32ChildSession' })?.config.type,
+    'Win32ChildSession',
+  );
+  assert.equal(controllers.requiresUnlockedWorkstation('Win32ChildSession'), false);
+  const mac = controllers.buildDesktopWindowControllerConfig(
+    { name: 'mac', type: 'MacOS', macos: { input: 'Gesture' } },
+    1,
+  );
+  assert.ok(mac?.type === 'MacOS' && mac.input_method === 4);
+});
+
+test('HDC matches both fields and Browser uses the declared connection on reconnect', () => {
+  const device = { name: 'phone', hdc_path: '/bin/hdc', hdc_serial: '123' };
+  const phone = controllers.buildProjectConnection({ name: 'system', type: 'HarmonyOS' }, device);
+  assert.equal(controllers.matchControllerTarget([device]), device);
+  assert.deepEqual(phone?.saved, {
+    harmonyos: { hdc_path: device.hdc_path, hdc_serial: device.hdc_serial },
+  });
+  for (const changed of [{ hdc_path: 'other' }, { hdc_serial: '456' }]) {
+    assert.equal(
+      controllers.matchControllerTarget([{ ...device, ...changed }], phone?.saved),
+      undefined,
+    );
+  }
+  const page = { title: 'Test', url: 'https://example.org', target_id: 'tab' };
+  const item = { type: 'Browser' as const, name: 'Web' };
+  const attach = controllers.buildProjectConnection(item, page, { executable: 'other' });
+  assert.equal(controllers.matchControllerTarget([page]), undefined);
+  assert.equal(controllers.matchControllerTarget([page], attach?.saved), page);
+  assert.ok(attach?.config.type === 'Browser' && !('executable' in attach.config));
+  assert.equal(
+    controllers.matchControllerTarget([{ ...page, target_id: 'new' }], attach.saved),
+    undefined,
+  );
+  const endpoint = controllers.buildProjectConnection(
+    { ...item, browser: { connection: 'Endpoint', endpoint: 'http://localhost:9222' } },
+    page,
+    { endpoint: 'http://other' },
+  );
+  assert.equal(endpoint?.saved?.browser?.endpoint, 'http://localhost:9222');
+  const launch = controllers.buildProjectConnection(
+    { ...item, browser: { connection: 'Launch', url: page.url } },
+    page,
+    { executable: 'chrome' },
+  );
+  assert.ok(
+    launch?.config.type === 'Browser' &&
+      launch.config.target_id === '' &&
+      launch.config.executable === 'chrome',
+  );
+});
+
+test('HarmonyOS uses Android single keys and browser and child desktop use Windows keys', () => {
+  const generate = (type: 'Browser' | 'Win32ChildSession' | 'HarmonyOS', combo: string) => {
+    const pi = {
+      ...project(),
+      controller: [{ name: 'Desktop', type }],
+      option: {
+        Parent: {
+          type: 'hotkey' as const,
+          hotkeys: [{ name: 'combo', default: combo }],
+          pipeline_override: { Node: { key: '{combo}' } },
+        },
+      },
+    };
+    const optionValues = helpers.initializeAllOptionValues(['Parent'], pi.option);
+    const task = { id: 't', taskName: 'Run', enabled: true, expanded: true, optionValues };
+    return JSON.parse(pipeline.generateTaskPipelineOverride(task, pi, 'Desktop', 'Base'))[0].Node
+      .key;
+  };
+  assert.equal(generate('HarmonyOS', 'A'), 29);
+  assert.throws(() => generate('HarmonyOS', 'Ctrl+A'), /HarmonyOS|鸿蒙|鴻蒙/);
+  assert.equal(generate('Win32ChildSession', 'A'), 65);
+  assert.equal(generate('Browser', 'A'), 65);
+});
+
+test('PI reports v2.13.0 and passes the declaration without local target data to agents', async () => {
+  const { buildPiEnvVars } = await server.ssrLoadModule('/src/utils/piEnv.ts');
+  for (const type of ['HarmonyOS', 'Win32ChildSession', 'Browser'] as const) {
+    const controller = { name: 'PI', type };
+    const projectInterface = { ...project(), controller: [controller] };
+    const env = buildPiEnvVars({
+      projectInterface,
+      controllerName: controller.name,
+      language: 'zh-CN',
+      maaVersion: 'v6.1.0-rc.1',
+    });
+    assert.equal(env.PI_INTERFACE_VERSION, 'v2.13.0');
+    assert.deepEqual(JSON.parse(env.PI_CONTROLLER), controller);
+  }
 });

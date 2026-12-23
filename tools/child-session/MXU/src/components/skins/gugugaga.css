@@ -142,7 +142,7 @@ html.dark [data-mxu-skin='gugugaga'] > .skin-atmosphere::after {
     0 4px 12px color-mix(in srgb, var(--color-accent) 22%, transparent);
 }
 
-.skin-shell[data-mxu-skin='gugugaga'] [data-skin-slot='tabs-new'] {
+.skin-shell[data-mxu-skin='gugugaga'] [data-orientation='horizontal'] [data-skin-slot='tabs-new'] {
   width: 30px;
   height: 30px;
   border-radius: 50%;
@@ -164,11 +164,6 @@ html.dark [data-mxu-skin='gugugaga'] > .skin-atmosphere::after {
   border-radius: 0 0 20px 20px;
 }
 
-.skin-shell[data-mxu-skin='gugugaga'] [data-skin-slot='task-item'] {
-  border-radius: 14px;
-  box-shadow: var(--shadow-md);
-}
-
 .skin-shell[data-mxu-skin='gugugaga']
   :is([data-skin-slot='connection'], [data-skin-slot='screenshot'], [data-skin-slot='logs']) {
   border-radius: 16px;
@@ -184,34 +179,19 @@ html.dark [data-mxu-skin='gugugaga'] > .skin-atmosphere::after {
 
 /* ---------- Characters ---------- */
 
-/* Peeking over the tab bar, beside the project name. Space is reserved so tabs never sit under it. */
+/* Reserve space inside the project label so truncation never clips the penguin. */
 .skin-shell[data-mxu-skin='gugugaga'] [data-skin-slot='tabs-project'] {
   position: relative;
-  margin-left: 70px;
+  padding-inline-start: 2.5rem;
 }
-
 .skin-shell[data-mxu-skin='gugugaga'] [data-skin-slot='tabs-project']::before {
   content: '';
   position: absolute;
-  right: calc(100% + 2px);
-  bottom: -14px;
-  width: 64px;
-  height: 52px;
-  background: url('../../assets/skins/gugugaga-peek.webp') center bottom / contain no-repeat;
+  inset: 0 auto 0 0;
+  width: 2.25rem;
+  background: url('../../assets/skins/gugugaga-peek.webp') center / contain no-repeat;
   filter: var(--gugugaga-outline);
   pointer-events: none;
-}
-
-/* With the custom title bar the character can lean into it. */
-.skin-shell[data-mxu-skin='gugugaga']:has([data-skin-slot='titlebar'])
-  [data-skin-slot='tabs-project'] {
-  margin-left: 96px;
-}
-
-.skin-shell[data-mxu-skin='gugugaga']:has([data-skin-slot='titlebar'])
-  [data-skin-slot='tabs-project']::before {
-  width: 92px;
-  height: 76px;
 }
 
 /* Beside the start button; the pose follows the active instance's task state. */
@@ -248,24 +228,46 @@ html.dark [data-mxu-skin='gugugaga'] > .skin-atmosphere::after {
   --gugugaga-pose: url('../../assets/skins/gugugaga-sad.webp');
 }
 
-/* Sitting in the log corner, over the log content. */
-.skin-shell[data-mxu-skin='gugugaga'] [data-skin-slot='logs'] {
-  position: relative;
+/* Sitting on a snow mound in the blank space below the tasks. */
+.gugugaga-perch {
+  container: gugugaga-perch / size;
 }
 
-.skin-shell[data-mxu-skin='gugugaga'] [data-skin-slot='logs']::after {
+.gugugaga-perch::before {
   content: '';
   position: absolute;
-  right: 8px;
-  bottom: 4px;
-  width: 76px;
-  height: 84px;
-  background:
-    url('../../assets/skins/gugugaga-sit.webp') center bottom 6px / auto 76px no-repeat,
-    radial-gradient(ellipse 36px 7px at 50% calc(100% - 7px), var(--gugugaga-snow) 55%, transparent)
-      no-repeat;
+  right: clamp(4px, 4%, 42px);
+  bottom: min(4%, 14px);
+  width: min(40%, 160px);
+  height: 18px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at 50% 40%, var(--gugugaga-snow), var(--gugugaga-mound) 70%);
+}
+
+.gugugaga-perch__art {
+  position: absolute;
+  right: calc(clamp(4px, 4%, 42px) + min(5%, 20px));
+  bottom: calc(min(4%, 14px) + 6px);
+  height: min(85%, 160px);
+  width: auto;
   filter: var(--gugugaga-outline);
-  pointer-events: none;
+}
+
+@container gugugaga-perch (max-height: 66px) {
+  .gugugaga-perch::before,
+  .gugugaga-perch__art {
+    display: none;
+  }
+}
+
+.gugugaga-log-flake {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: #7fa8d4;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 /* Settings preview */
@@ -278,7 +280,18 @@ html.dark [data-mxu-skin='gugugaga'] > .skin-atmosphere::after {
   filter: var(--gugugaga-outline);
 }
 
-@media (max-width: 639px) {
+@media (max-width: 800px) {
+  .skin-shell[data-mxu-skin='gugugaga'] [data-skin-slot='task-panel'] {
+    margin-inline: 0;
+  }
+}
+
+/* Resizing the inspector can narrow the toolbar even in a wide window. */
+.skin-shell[data-mxu-skin='gugugaga'] [data-skin-slot='toolbar'] {
+  container: penguin-toolbar / inline-size;
+}
+
+@container penguin-toolbar (max-width: 639px) {
   .skin-shell[data-mxu-skin='gugugaga'] [data-skin-slot='start-button'] {
     margin-right: 0;
   }
@@ -291,7 +304,8 @@ html.dark [data-mxu-skin='gugugaga'] > .skin-atmosphere::after {
 @media (forced-colors: active) {
   .skin-shell[data-mxu-skin='gugugaga'] [data-skin-slot='tabs-project']::before,
   .skin-shell[data-mxu-skin='gugugaga'] [data-skin-slot='start-button']::after,
-  .skin-shell[data-mxu-skin='gugugaga'] [data-skin-slot='logs']::after {
+  .gugugaga-perch,
+  .gugugaga-log-flake {
     display: none;
   }
 }

@@ -29,6 +29,7 @@ import { preservesTaskRun } from '@/utils/taskErrors';
 import { buildTaskOptionSummary } from '@/services/telemetryService';
 import { collectPasswordPlaintextsFromRunnableTasks } from '@/utils/passwordOptionValues';
 import { ContextMenu, useContextMenu, type MenuItem } from './ContextMenu';
+import { ModalPortal, useModalFocusTrap } from './ui/Modal';
 import { FrameRateSelector, getFrameInterval } from './FrameRateSelector';
 import { resolveI18nText } from '@/services/contentResolver';
 import { loggers, generateTaskPipelineOverride } from '@/utils';
@@ -36,17 +37,17 @@ import type { TaskConfig } from '@/types/maa';
 import { normalizeAgentConfigs } from '@/types/interface';
 import type { PretaskItem } from '@/types/interface';
 import { getLinuxDeviceName } from '@/utils/controller';
-import {
-  getLocalControllerConnection,
-  getLocalControllerLabelKey,
-  getLocalControllerTargetName,
-} from '@/utils/localControllerConnection';
 import { getInterfaceLangKey } from '@/i18n';
 import { getMxuSpecialTask } from '@/types/specialTasks';
-import { isTaskCompatible } from '@/stores/helpers';
+import { isTaskSelectedForRun } from '@/utils/taskRunFilter';
 import { useObjectUrl } from '@/hooks/useObjectUrl';
 import { useScreenshotStream } from '@/hooks/useScreenshotStream';
-import { isPretaskName, getPretaskItem, buildPretaskArgs, buildPretaskDef } from '@/types/pretasks';
+import {
+  isPretaskName,
+  getPretaskItem,
+  buildPretaskArgs,
+  isQueueTaskCompatible,
+} from '@/types/pretasks';
 import { startGlobalCallbackListener } from '@/components/connection/callbackCache';
 import { stopInstanceTasks } from '@/services/taskStopService';
 import { buildPiEnvVars } from '@/utils/piEnv';
@@ -68,6 +69,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
   const { t } = useTranslation();
   const {
     instances,
+    instanceStarting,
     instanceConnectionStatus,
     instanceTaskStatus,
     instanceScreenshotStreaming,
@@ -104,7 +106,9 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
   const [screenshot, setScreenshot] = useState<Blob | null>(null);
   const screenshotUrl = useObjectUrl(screenshot);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [isStarting, setIsStarting] = useState(false);
+  const fullscreenRef = useRef<HTMLDivElement>(null);
+  const instanceButtonRef = useRef<HTMLButtonElement>(null);
+  const isStarting = !!instanceStarting[instanceId];
   const [isStopping, setIsStopping] = useState(false);
   const connectionVersion = useRef(0);
 
@@ -118,36 +122,36 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
   const instance = instances.find((i) => i.id === instanceId);
   const isRunning = instance?.isRunning || false;
   const tasks = instance?.selectedTasks || [];
-  const enabledTasks = tasks.filter((t) => t.enabled);
-  const canRun = isConnected && isResourceLoaded && enabledTasks.length > 0;
-
-  // 获取当前控制器和资源名（用于 pipeline override 生成）
   const currentControllerName =
-    selectedController[instanceId] || projectInterface?.controller[0]?.name;
-  const currentResourceName = selectedResource[instanceId] || projectInterface?.resource[0]?.name;
+    selectedController[instanceId] ||
+    instance?.controllerName ||
+    projectInterface?.controller[0]?.name;
+  const currentResourceName =
+    selectedResource[instanceId] || instance?.resourceName || projectInterface?.resource[0]?.name;
+  const enabledTasks = tasks.filter(
+    (task) =>
+      isTaskSelectedForRun(task) &&
+      isQueueTaskCompatible(
+        projectInterface,
+        task.taskName,
+        currentControllerName,
+        currentResourceName,
+      ),
+  );
+  const canRun = isConnected && isResourceLoaded && enabledTasks.length > 0;
 
   // 获取连接状态信息
   const getStatusInfo = useCallback(() => {
     const controllers = projectInterface?.controller || [];
     const resources = projectInterface?.resource || [];
-    const currentControllerName = selectedController[instanceId] || controllers[0]?.name;
-    const currentResourceName = selectedResource[instanceId] || resources[0]?.name;
     const currentController = controllers.find((c) => c.name === currentControllerName);
     const currentResource = resources.find((r) => r.name === currentResourceName);
 
     // 获取设备名称
     const savedDevice = instance?.savedDevice;
-    const localConnection = getLocalControllerConnection(currentController, savedDevice);
     let deviceName = '';
-    if (localConnection) {
-      deviceName = getLocalControllerTargetName(
-        localConnection,
-        t(getLocalControllerLabelKey(localConnection.type)),
-      );
-    } else if (currentController?.type === 'IOS') {
+    if (currentController?.type === 'IOS') {
       deviceName = currentController.ios?.udid || savedDevice?.iosUdid || '';
-    } else if (currentController?.type === 'Win32' && savedDevice?.deferredWin32Target) {
-      deviceName = t('controller.deferredWindow');
     } else if (savedDevice?.adbDeviceName) {
       deviceName = savedDevice.adbDeviceName;
     } else if (savedDevice?.windowName) {
@@ -176,7 +180,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
       : '';
 
     return { controllerLabel, resourceLabel, deviceName };
-  }, [projectInterface, selectedController, selectedResource, instance, instanceId, translations]);
+  }, [projectInterface, currentControllerName, currentResourceName, instance, translations, t]);
 
   const statusInfo = getStatusInfo();
 
@@ -242,26 +246,14 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
         }
       } else {
         // 启动任务
-        if (!canRun) return;
-
-        setIsStarting(true);
-        // 启动流程中 isRunning 尚未置位，标记启动中以阻止自动安装更新替换文件
-        useAppStore.getState().beginInstanceStarting(instanceId);
+        // 与快捷键、托盘和定时任务共享启动状态，避免同时提交同一实例。
+        const state = useAppStore.getState();
+        if (!canRun || state.instanceStarting[instanceId]) return;
+        state.beginInstanceStarting(instanceId);
 
         try {
-          const compatibleEnabledTasks = enabledTasks.filter((task) => {
-            const specialTask = getMxuSpecialTask(task.taskName);
-            const pretask = isPretaskName(task.taskName)
-              ? getPretaskItem(projectInterface, task.taskName)
-              : undefined;
-            const taskDef =
-              specialTask?.taskDef ||
-              (pretask ? buildPretaskDef(pretask) : undefined) ||
-              projectInterface?.task.find((item) => item.name === task.taskName);
-            return isTaskCompatible(taskDef, currentControllerName, currentResourceName);
-          });
           const checkboxViolations = validateInstanceCheckboxCounts(
-            compatibleEnabledTasks,
+            enabledTasks,
             projectInterface,
             currentControllerName,
             currentResourceName,
@@ -271,7 +263,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
             for (const violation of checkboxViolations) {
               const message = formatCheckboxCountViolation(
                 violation,
-                compatibleEnabledTasks,
+                enabledTasks,
                 projectInterface,
                 translations,
                 t,
@@ -279,7 +271,6 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
               log.warn(`[${instanceName}] ${message}`);
               addLog(instanceId, { type: 'error', message });
             }
-            setIsStarting(false);
             return;
           }
 
@@ -288,10 +279,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
           const enabledPretasks = enabledTasks
             .filter((task) => isPretaskName(task.taskName))
             .map((task) => ({ task, item: getPretaskItem(projectInterface, task.taskName) }))
-            .filter((p): p is { task: (typeof enabledTasks)[0]; item: PretaskItem } => !!p.item)
-            .filter(({ item }) =>
-              isTaskCompatible(buildPretaskDef(item), currentControllerName, currentResourceName),
-            );
+            .filter((p): p is { task: (typeof enabledTasks)[0]; item: PretaskItem } => !!p.item);
           for (const { task, item } of enabledPretasks) {
             const args = buildPretaskArgs(
               item,
@@ -333,7 +321,6 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
 
           if (runnableTasks.length === 0) {
             log.warn(`[${instanceName}] 没有可执行的任务`);
-            setIsStarting(false);
             return;
           }
 
@@ -422,8 +409,6 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
           });
 
           log.info(`[${instanceName}] 任务已提交, task_ids:`, startedTaskIds);
-
-          setIsStarting(false);
         } catch (err) {
           log.error(`[${instanceName}] 任务启动异常:`, err);
           addLog(instanceId, {
@@ -433,7 +418,6 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
           if (preservesTaskRun(err)) {
             const backendStates = await maaService.getAllStates();
             if (backendStates) useAppStore.getState().restoreBackendStates(backendStates);
-            setIsStarting(false);
             return;
           }
           // Backend startup owns rollback; do not stop a later client's run.
@@ -441,9 +425,8 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
           setInstanceTaskStatus(instanceId, 'Failed');
           setInstanceCurrentTaskId(instanceId, null);
           clearScheduleExecution(instanceId);
-          setIsStarting(false);
         } finally {
-          useAppStore.getState().endInstanceStarting(instanceId);
+          state.endInstanceStarting(instanceId);
         }
       }
     },
@@ -454,6 +437,8 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
       isRunning,
       canRun,
       enabledTasks,
+      currentControllerName,
+      currentResourceName,
       projectInterface,
       basePath,
       updateInstance,
@@ -484,7 +469,10 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
   // A new connection starts live view. A pause lasts until the next connection.
   useEffect(() => {
     setInstanceScreenshotStreaming(instanceId, isConnected);
-    if (!isConnected) setScreenshot(null);
+    if (!isConnected) {
+      setScreenshot(null);
+      setIsFullscreen(false);
+    }
     return () => {
       connectionVersion.current++;
     };
@@ -498,31 +486,14 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
     setScreenshot,
   );
 
-  // 全屏模式切换
-  const toggleFullscreen = useCallback(
-    (e?: React.MouseEvent) => {
-      e?.stopPropagation();
-      setIsFullscreen(!isFullscreen);
+  useModalFocusTrap({
+    active: isFullscreen && !!screenshotUrl,
+    containerRef: fullscreenRef,
+    onEscape: () => {
+      // 预览内的右键菜单会自行处理本次 Escape。
+      if (!menuState.isOpen) setIsFullscreen(false);
     },
-    [isFullscreen],
-  );
-
-  // ESC 键退出全屏
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isFullscreen) {
-        setIsFullscreen(false);
-      }
-    };
-
-    if (isFullscreen) {
-      document.addEventListener('keydown', handleKeyDown);
-    }
-
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isFullscreen]);
+  });
 
   // 保存截图
   const saveScreenshot = useCallback(async () => {
@@ -601,10 +572,14 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
         { id: 'divider-1', label: '', divider: true },
         {
           id: 'fullscreen',
-          label: t('contextMenu.fullscreen'),
+          label: t(isFullscreen ? 'screenshot.exitFullscreen' : 'contextMenu.fullscreen'),
           icon: Maximize2,
           disabled: !screenshotUrl,
-          onClick: () => setIsFullscreen(true),
+          onClick: () => {
+            // 菜单项随即卸载，把焦点交回卡片，供预览关闭时恢复。
+            if (!isFullscreen) instanceButtonRef.current?.focus({ preventScroll: true });
+            setIsFullscreen(!isFullscreen);
+          },
         },
         { id: 'divider-2', label: '', divider: true },
         {
@@ -639,6 +614,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
       instanceId,
       isConnected,
       isStreaming,
+      isFullscreen,
       screenshotUrl,
       setInstanceScreenshotStreaming,
       forceRefresh,
@@ -649,13 +625,13 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
     ],
   );
 
-  return (
+  const card = (
     <div
       onClick={onSelect}
       onContextMenu={handleContextMenu}
       className={clsx(
-        'group relative bg-bg-secondary rounded-xl border-2 overflow-hidden cursor-pointer transition-all duration-200 hover:scale-[1.02] hover:shadow-lg',
-        isActive ? 'border-accent shadow-md' : 'border-border hover:border-accent/50',
+        'group relative bg-bg-secondary rounded-xl border overflow-hidden cursor-pointer transition-shadow hover:shadow-md',
+        isActive ? 'border-accent ring-1 ring-accent' : 'border-border hover:border-accent/50',
       )}
     >
       {/* 截图区域 */}
@@ -665,8 +641,8 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
             <img src={screenshotUrl} alt="Screenshot" className="w-full h-full object-contain" />
             {/* 流状态指示器 */}
             {isStreaming && (
-              <div className="absolute top-2 right-2 flex items-center gap-1 px-1.5 py-0.5 bg-success/80 rounded text-white text-xs">
-                <span className="w-1.5 h-1.5 bg-white rounded-full animate-pulse" />
+              <div className="absolute top-2 right-2 flex items-center gap-1 px-1.5 py-0.5 bg-success rounded text-on-accent text-xs">
+                <span className="w-1.5 h-1.5 bg-current rounded-full animate-pulse" />
                 LIVE
               </div>
             )}
@@ -688,13 +664,13 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
             className={clsx(
               'absolute bottom-2 right-2 p-1.5 rounded-md transition-all',
               isStarting || isStopping
-                ? 'bg-yellow-500/80 text-white'
+                ? 'bg-warning text-white'
                 : isRunning
-                  ? 'bg-red-500/80 hover:bg-red-600/80 text-white'
+                  ? 'bg-error hover:bg-error/90 text-white'
                   : canRun
-                    ? 'bg-success/80 hover:bg-success text-white'
+                    ? 'accent-action'
                     : 'bg-black/30 text-white/50 cursor-not-allowed',
-              'opacity-0 group-hover:opacity-100',
+              'row-action',
             )}
             title={
               isStarting
@@ -724,14 +700,20 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
         <div className="flex items-center justify-between gap-2">
           {/* 左侧：实例名称 + 控制器/设备信息 */}
           <div className="flex items-center gap-2 min-w-0 flex-1">
-            <span
+            <button
+              ref={instanceButtonRef}
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                onSelect();
+              }}
               className={clsx(
-                'font-medium truncate flex-shrink-0',
+                'font-semibold truncate min-w-0',
                 isActive ? 'text-accent' : 'text-text-primary',
               )}
             >
               {instanceName}
-            </span>
+            </button>
             {/* 控制器/设备信息标签 */}
             {(statusInfo.controllerLabel || statusInfo.deviceName) && (
               <div className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-bg-tertiary text-text-secondary text-xs truncate min-w-0">
@@ -759,11 +741,11 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
             className={clsx(
               'flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors flex-shrink-0',
               isRunning || taskStatus === 'Running'
-                ? 'bg-success text-white'
+                ? 'bg-success text-on-accent'
                 : taskStatus === 'Failed'
-                  ? 'bg-error text-white'
+                  ? 'bg-error text-black'
                   : taskStatus === 'Succeeded'
-                    ? 'bg-accent text-white'
+                    ? 'bg-accent text-on-accent'
                     : isConnected
                       ? 'bg-bg-tertiary text-text-secondary'
                       : 'bg-bg-active text-text-tertiary',
@@ -807,68 +789,75 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
           <div className="absolute inset-0 rounded-xl border-2 border-green-500/50 animate-pulse" />
         </div>
       )}
+    </div>
+  );
 
-      {/* 右键菜单 */}
+  // Portal 中的点击仍沿 React 组件树冒泡，菜单和预览不能放在可点击卡片里。
+  return (
+    <>
+      {card}
       {menuState.isOpen && (
         <ContextMenu items={menuState.items} position={menuState.position} onClose={hideMenu} />
       )}
 
       {/* 全屏模态框 */}
       {isFullscreen && screenshotUrl && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-8"
-          onClick={toggleFullscreen}
-        >
-          {/* 卡片容器 */}
+        <ModalPortal>
           <div
-            className="mxu-overlay-surface relative bg-bg-secondary rounded-xl border border-border shadow-2xl max-w-[90vw] max-h-[90vh] flex flex-col overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-            onContextMenu={handleContextMenu}
+            className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-8"
+            onClick={() => setIsFullscreen(false)}
           >
-            {/* 卡片标题栏 */}
-            <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-bg-tertiary/50">
-              <div className="flex items-center gap-2">
-                <Monitor className="w-4 h-4 text-text-secondary" />
-                <span className="text-sm font-medium text-text-primary">{instanceName}</span>
-                {/* 流模式指示器 */}
-                {isStreaming && (
-                  <div className="flex items-center gap-1 px-2 py-0.5 bg-success/90 rounded text-white text-xs ml-2">
-                    <span className="w-1.5 h-1.5 bg-white rounded-full animate-pulse" />
-                    LIVE
-                  </div>
-                )}
+            {/* 卡片容器 */}
+            <div
+              ref={fullscreenRef}
+              role="dialog"
+              aria-modal="true"
+              aria-label={instanceName}
+              className="mxu-overlay-surface relative bg-bg-secondary rounded-xl border border-border shadow-2xl max-w-[90vw] max-h-[90vh] flex flex-col overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+              onContextMenu={handleContextMenu}
+            >
+              {/* 卡片标题栏 */}
+              <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-bg-tertiary/50">
+                <div className="flex items-center gap-2">
+                  <Monitor className="w-4 h-4 text-text-secondary" />
+                  <span className="text-sm font-medium text-text-primary">{instanceName}</span>
+                  {/* 流模式指示器 */}
+                  {isStreaming && (
+                    <div className="flex items-center gap-1 px-2 py-0.5 bg-success rounded text-on-accent text-xs ml-2">
+                      <span className="w-1.5 h-1.5 bg-current rounded-full animate-pulse" />
+                      LIVE
+                    </div>
+                  )}
+                </div>
+                <button
+                  onClick={() => setIsFullscreen(false)}
+                  className="p-1.5 rounded-md hover:bg-bg-hover text-text-secondary hover:text-text-primary transition-colors"
+                  title={t('screenshot.exitFullscreen')}
+                >
+                  <X className="w-5 h-5" />
+                </button>
               </div>
-              <button
-                onClick={toggleFullscreen}
-                className="p-1.5 rounded-md hover:bg-bg-hover text-text-secondary hover:text-text-primary transition-colors"
-                title={t('screenshot.exitFullscreen')}
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
 
-            {/* 图片内容区 */}
-            <div className="p-4 bg-bg-primary flex items-center justify-center overflow-auto">
-              <img
-                src={screenshotUrl}
-                alt="Screenshot"
-                className="max-w-full max-h-[calc(90vh-80px)] object-contain rounded-md"
-              />
+              {/* 图片内容区 */}
+              <div className="p-4 bg-bg-primary flex items-center justify-center overflow-auto">
+                <img
+                  src={screenshotUrl}
+                  alt="Screenshot"
+                  className="max-w-full max-h-[calc(90vh-80px)] object-contain rounded-md"
+                />
+              </div>
             </div>
           </div>
-        </div>
+        </ModalPortal>
       )}
-    </div>
+    </>
   );
 }
 
-interface DashboardViewProps {
-  onClose?: () => void;
-}
-
-export function DashboardView({ onClose }: DashboardViewProps) {
+export function DashboardView() {
   const { t } = useTranslation();
-  const { instances, activeInstanceId, setActiveInstance, toggleDashboardView } = useAppStore();
+  const { instances, activeInstanceId, openInstance } = useAppStore();
 
   // 实例网格对齐方式：left / center / right
   const [align, setAlign] = useState<'left' | 'center' | 'right'>('center');
@@ -882,83 +871,33 @@ export function DashboardView({ onClose }: DashboardViewProps) {
     });
   };
 
-  const handleClose = onClose ?? toggleDashboardView;
-
-  const handleSelectInstance = (instanceId: string) => {
-    setActiveInstance(instanceId);
-    handleClose();
-  };
-
   return (
     <div className="h-full flex flex-col bg-bg-primary overflow-hidden">
-      {/* 实例网格 */}
-      <div className="flex-1 overflow-auto p-6">
-        {instances.length === 0 ? (
-          <div className="h-full flex items-center justify-center text-text-muted">
-            <p>{t('dashboard.noInstances')}</p>
-          </div>
-        ) : (
-          <div
-            className={clsx(
-              'w-full flex',
-              align === 'left' && 'justify-start',
-              align === 'center' && 'justify-center',
-              align === 'right' && 'justify-end',
-            )}
-          >
-            <div
-              className={clsx(
-                'grid gap-4',
-                instances.length === 1
-                  ? 'grid-cols-1 max-w-2xl'
-                  : instances.length === 2
-                    ? 'grid-cols-2 max-w-4xl'
-                    : instances.length <= 4
-                      ? 'grid-cols-2 lg:grid-cols-2 max-w-5xl'
-                      : 'grid-cols-2 lg:grid-cols-3 xl:grid-cols-4',
-              )}
-              style={
-                {
-                  transform: `scale(${zoom})`,
-                  transformOrigin:
-                    align === 'left' ? 'top left' : align === 'right' ? 'top right' : 'top center',
-                } as CSSProperties
-              }
-            >
-              {instances.map((instance) => (
-                <InstanceCard
-                  key={instance.id}
-                  instanceId={instance.id}
-                  instanceName={instance.name}
-                  isActive={instance.id === activeInstanceId}
-                  onSelect={() => handleSelectInstance(instance.id)}
-                />
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* 底部工具栏 */}
-      <div className="flex items-center justify-between px-6 py-4 border-t border-border bg-bg-secondary">
+      {/* 中控台标题和视图工具 */}
+      <header className="dashboard-heading">
         <div className="flex items-center gap-3">
           <LayoutGrid className="w-5 h-5 text-accent" />
-          <h1 className="text-lg font-semibold text-text-primary">{t('dashboard.title')}</h1>
-          <span className="px-2 py-0.5 text-xs bg-accent/10 text-accent rounded-full">
+          <h1 className="text-xl font-semibold tracking-tight text-text-primary">
+            {t('dashboard.title')}
+          </h1>
+          <span className="text-sm text-text-secondary tabular-nums">
             {instances.length} {t('dashboard.instances')}
           </span>
         </div>
 
-        {/* 中间：排列 + 缩放（放在底部中间区域） */}
-        <div className="flex items-center justify-center gap-4">
+        {/* 排列和缩放 */}
+        <div className="flex items-center flex-wrap gap-2">
           {/* 对齐方式切换 */}
           <div className="flex items-center gap-1 bg-bg-tertiary rounded-md px-1.5 py-1">
             <button
               type="button"
+              aria-pressed={align === 'left'}
               onClick={() => setAlign('left')}
               className={clsx(
                 'p-1.5 rounded-md text-xs flex items-center justify-center',
-                align === 'left' ? 'bg-accent text-white' : 'text-text-secondary hover:bg-bg-hover',
+                align === 'left'
+                  ? 'bg-bg-secondary text-text-primary shadow-sm'
+                  : 'text-text-secondary hover:bg-bg-hover',
               )}
               title={t('dashboard.alignLeft')}
             >
@@ -966,11 +905,12 @@ export function DashboardView({ onClose }: DashboardViewProps) {
             </button>
             <button
               type="button"
+              aria-pressed={align === 'center'}
               onClick={() => setAlign('center')}
               className={clsx(
                 'p-1.5 rounded-md text-xs flex items-center justify-center',
                 align === 'center'
-                  ? 'bg-accent text-white'
+                  ? 'bg-bg-secondary text-text-primary shadow-sm'
                   : 'text-text-secondary hover:bg-bg-hover',
               )}
               title={t('dashboard.alignCenter')}
@@ -979,11 +919,12 @@ export function DashboardView({ onClose }: DashboardViewProps) {
             </button>
             <button
               type="button"
+              aria-pressed={align === 'right'}
               onClick={() => setAlign('right')}
               className={clsx(
                 'p-1.5 rounded-md text-xs flex items-center justify-center',
                 align === 'right'
-                  ? 'bg-accent text-white'
+                  ? 'bg-bg-secondary text-text-primary shadow-sm'
                   : 'text-text-secondary hover:bg-bg-hover',
               )}
               title={t('dashboard.alignRight')}
@@ -1016,16 +957,54 @@ export function DashboardView({ onClose }: DashboardViewProps) {
           </div>
         </div>
 
-        {/* 右侧：帧率 + 退出按钮 */}
-        <div className="flex items-center gap-4">
-          <FrameRateSelector compact />
-          <button
-            onClick={handleClose}
-            className="px-3 py-1.5 text-sm bg-bg-hover hover:bg-bg-active text-text-secondary rounded-lg transition-colors"
+        <FrameRateSelector compact />
+      </header>
+      {/* 实例网格 */}
+      <div className="flex-1 min-h-0 overflow-auto p-3 sm:p-5 lg:p-6">
+        {instances.length === 0 ? (
+          <div className="h-full flex items-center justify-center text-text-muted">
+            <p>{t('dashboard.noInstances')}</p>
+          </div>
+        ) : (
+          <div
+            className={clsx(
+              'w-full flex',
+              align === 'left' && 'justify-start',
+              align === 'center' && 'justify-center',
+              align === 'right' && 'justify-end',
+            )}
           >
-            {t('dashboard.exit')}
-          </button>
-        </div>
+            <div
+              className={clsx(
+                'grid w-full gap-4',
+                instances.length === 1
+                  ? 'grid-cols-1 max-w-2xl'
+                  : instances.length === 2
+                    ? 'grid-cols-1 sm:grid-cols-2 max-w-4xl'
+                    : instances.length <= 4
+                      ? 'grid-cols-1 sm:grid-cols-2 max-w-5xl'
+                      : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4',
+              )}
+              style={
+                {
+                  transform: `scale(${zoom})`,
+                  transformOrigin:
+                    align === 'left' ? 'top left' : align === 'right' ? 'top right' : 'top center',
+                } as CSSProperties
+              }
+            >
+              {instances.map((instance) => (
+                <InstanceCard
+                  key={instance.id}
+                  instanceId={instance.id}
+                  instanceName={instance.name}
+                  isActive={instance.id === activeInstanceId}
+                  onSelect={() => openInstance(instance.id)}
+                />
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

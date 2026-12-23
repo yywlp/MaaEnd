@@ -88,10 +88,10 @@ pub enum ControllerConfig {
         #[serde(default)]
         display_raw: Option<bool>,
     },
-    /// MXU-local transport override for a PI Adb entry. The host resolves hdc.
     HarmonyOS {
-        #[serde(default)]
-        serial: String,
+        name: String,
+        hdc_path: String,
+        hdc_serial: String,
         #[serde(default)]
         display_short_side: Option<i32>,
         #[serde(default)]
@@ -101,8 +101,23 @@ pub enum ControllerConfig {
         #[serde(default)]
         display_raw: Option<bool>,
     },
-    Win32 {
-        handle: u64,
+    Browser {
+        name: String,
+        target_id: String,
+        endpoint: Option<String>,
+        executable: Option<String>,
+        user_data_dir: Option<String>,
+        #[serde(default)]
+        display_short_side: Option<i32>,
+        #[serde(default)]
+        display_long_side: Option<i32>,
+        #[serde(default)]
+        display_expand: Option<[i32; 2]>,
+        #[serde(default)]
+        display_raw: Option<bool>,
+    },
+    Win32Deferred {
+        name: String,
         screencap_method: u64,
         mouse_method: u64,
         keyboard_method: u64,
@@ -115,8 +130,22 @@ pub enum ControllerConfig {
         #[serde(default)]
         display_raw: Option<bool>,
     },
-    /// MXU-local transport override for a PI Win32 entry. No credentials cross IPC.
     Win32ChildSession {
+        name: String,
+        #[serde(default)]
+        display_short_side: Option<i32>,
+        #[serde(default)]
+        display_long_side: Option<i32>,
+        #[serde(default)]
+        display_expand: Option<[i32; 2]>,
+        #[serde(default)]
+        display_raw: Option<bool>,
+    },
+    Win32 {
+        handle: std::num::NonZeroU64,
+        screencap_method: u64,
+        mouse_method: u64,
+        keyboard_method: u64,
         #[serde(default)]
         display_short_side: Option<i32>,
         #[serde(default)]
@@ -247,7 +276,14 @@ impl ControllerConfig {
                 display_raw,
                 ..
             }
-            | Self::Win32 {
+            | Self::Browser {
+                display_short_side,
+                display_long_side,
+                display_expand,
+                display_raw,
+                ..
+            }
+            | Self::Win32Deferred {
                 display_short_side,
                 display_long_side,
                 display_expand,
@@ -259,6 +295,14 @@ impl ControllerConfig {
                 display_long_side,
                 display_expand,
                 display_raw,
+                ..
+            }
+            | Self::Win32 {
+                display_short_side,
+                display_long_side,
+                display_expand,
+                display_raw,
+                ..
             }
             | Self::MacOS {
                 display_short_side,
@@ -959,7 +1003,6 @@ pub struct MaaState {
     /// Controller 连接池：相同配置的 Controller 复用同一个 MaaControllerHandle
     pub controller_pool: Mutex<HashMap<ControllerConfig, ControllerPoolEntry>>,
     pub controller_connection_gates: super::callback_lifecycle::ConnectionGates<ControllerConfig>,
-    /// The bundled provider owns a single local child desktop, regardless of display options.
     pub win32_child_session_gate: Arc<tokio::sync::Mutex<()>>,
     /// 缓存的 ADB 设备列表（全局共享，避免重复搜索）
     pub cached_adb_devices: Mutex<Vec<AdbDevice>>,
