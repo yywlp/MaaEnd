@@ -65,10 +65,30 @@ pub fn is_child_session_run() -> bool {
 /// - 调试/自动化可用 `MXU_INITIAL_PAGE=childSession`、`MXU_CHILD_SESSION_AUTOCONNECT=1`。
 #[tauri::command]
 pub fn child_session_startup_hints() -> serde_json::Value {
-    let initial_page = std::env::var("MXU_INITIAL_PAGE").ok();
-    let auto_connect = std::env::var("MXU_CHILD_SESSION_AUTOCONNECT")
-        .map(|value| value == "1")
-        .unwrap_or(false);
+    let configured = super::utils::get_app_data_dir()
+        .ok()
+        .and_then(|data_dir| {
+            std::fs::read_to_string(data_dir.join("config/mxu-MaaEnd.json"))
+                .ok()
+                .and_then(|content| serde_json::from_str::<serde_json::Value>(&content).ok())
+        })
+        .and_then(|config| config.pointer("/settings/runInChildSession").and_then(|v| v.as_bool()));
+    let configured = configured.or_else(|| {
+        std::env::current_dir().ok().and_then(|dir| {
+            std::fs::read_to_string(dir.join("config/mxu-MaaEnd.json")).ok().and_then(|content| {
+                serde_json::from_str::<serde_json::Value>(&content).ok().and_then(|config| {
+                    config.pointer("/settings/runInChildSession").and_then(|v| v.as_bool())
+                })
+            })
+        })
+    }).unwrap_or(false);
+    let auto_connect = configured
+        || std::env::var("MXU_CHILD_SESSION_AUTOCONNECT")
+            .map(|value| value == "1")
+            .unwrap_or(false);
+    let initial_page = std::env::var("MXU_INITIAL_PAGE")
+        .ok()
+        .or_else(|| auto_connect.then(|| "childSession".to_string()));
     serde_json::json!({ "initialPage": initial_page, "autoConnect": auto_connect })
 }
 
@@ -532,3 +552,4 @@ mod tests {
         assert!(!path.exists());
     }
 }
+
