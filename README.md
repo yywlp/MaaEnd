@@ -1,3 +1,36 @@
+## 🧩 个人修改说明
+
+本仓库是 [MaaEnd/MaaEnd](https://github.com/MaaEnd/MaaEnd) 的**个人 fork**，只加了下面这些功能，**不会向上游提交 PR**，也不保证跟上上游更新。
+
+### 新增功能：内置子会话（桌面分身）
+
+**在 Windows 上把游戏 / 任务放进一个独立于当前桌面的子会话里跑，你在主桌面该干嘛干嘛。**
+
+- **完全不占用现有桌面**：任务运行在独立的 Windows 子会话里，自己的桌面、自己的窗口、自己的鼠标键盘。
+  你可以在主桌面继续打游戏、看视频、办公，两边互不干扰，也不会被任务抢走鼠标。
+- **画面就嵌在 MaaEnd 主窗口里**：客户端顶部 TabBar 多了一个「子会话」标签页，点进去直接看分身画面，
+  不是单独的窗口，也没有托盘图标，更不需要 ParaDesk 之类的外挂程序。
+- **随时切换**：TabBar 的「子会话」标签和原来那几个配置标签在同一层，点一下切过去看画面，再点一下切回来看任务日志，顶栏一直在。
+- **默认「仅查看」**：分身里的鼠标键盘默认被禁用，避免手滑干扰任务；想看操作过程时再打开开关。
+- **退出干净**：点「停止」或直接关掉 MaaEnd，子会话会被注销，里面跑的 MaaEnd 和游戏一起退出，不会留下残留桌面。
+- **已有 MaaEnd 的全部功能**：任务队列、配置、日志、资源全都照常，分身里跑的就是同版本的 MaaEnd 本体。
+
+使用条件：
+
+- 该功能只做在 **Windows x64** 发布包里：本仓库只发布 Windows x64 构建，不再构建其他平台（其他平台的安装包请到上游 [MaaEnd](https://github.com/MaaEnd/MaaEnd/releases) 下载，不含子会话）
+- 需要 **管理员权限** 启动
+- 需要 **Windows 10/11 专业版及以上**（家庭版不支持子会话）
+
+发布包：[Releases](https://github.com/yywlp/MaaEnd/releases)。
+
+详细说明、实现细节与已知限制见 [tools/child-session/README.md](tools/child-session/README.md)。
+
+### 构建
+
+子会话的 Windows x64 客户端构建见 [tools/child-session/Build-WindowsChildSession.ps1](tools/child-session/Build-WindowsChildSession.ps1)（CI 也只构建 Windows x64，见 [.github/workflows/install.yml](.github/workflows/install.yml)）；其他平台走上游构建流程，详见 [tools/child-session/RESTORE.md](tools/child-session/RESTORE.md)。
+
+---
+
 <!-- markdownlint-disable MD033 MD041 -->
 <p align="center">
   <img alt="LOGO" src="./docs/images/MaaEnd-Tiny-512.png" width="256" height="256" />

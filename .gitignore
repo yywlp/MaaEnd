@@ -460,6 +460,9 @@ enc_temp_folder/*
 install/
 maafw/*
 mxu*
+# 内置子会话带的是 MXU 源码，不能被上面的 mxu* 规则忽略
+!tools/child-session/MXU/
+!tools/child-session/MXU/**
 deps
 deps-android
 3rdparty
