@@ -17,6 +17,7 @@ export default {
     moreSettings: 'More settings →',
   },
   pi: {
+    harmonyModifiers: 'HarmonyOS does not support hotkey combinations.',
     missingHotkeyKey: 'Hotkey "{{combo}}" has no key for {{placeholder}}.',
     PI_DISPLAY_OPTIONS_INVALID:
       'Configure one screenshot scaling mode with positive integer dimensions.',
@@ -51,6 +52,13 @@ export default {
   },
 
   // Title bar
+  workspace: {
+    instances: 'Instances',
+    navigation: 'Workspace navigation',
+    device: 'Device',
+    inspector: 'Device & activity',
+    selection: '{{selected}} of {{total}} selected',
+  },
   titleBar: {
     newTab: 'New Tab',
     closeTab: 'Close Tab',
@@ -358,6 +366,7 @@ export default {
 
   // Task item
   taskItem: {
+    jumpToGroup: 'Back to the start of {{name}}',
     options: 'Options',
     noOptions: 'No configurable options',
     enabled: 'Enabled',
@@ -493,28 +502,6 @@ export default {
 
   // Controller
   controller: {
-    connectionMode: 'Connection mode',
-    harmonyOS: 'HarmonyOS (HDC)',
-    harmonyOSDescription:
-      'Install hdc on the MXU host and add it to PATH. Leave the serial blank only if exactly one device is connected.',
-    harmonyOSSerial: 'HDC device serial (optional)',
-    harmonyOSHdcNotFound: 'MXU could not find hdc on the host’s PATH.',
-    harmonyOSSerialInvalid: 'Enter a valid HDC device serial without spaces.',
-    harmonyOSUnavailable:
-      'The installed MaaFramework package could not create a HarmonyOS controller.',
-    win32ChildSession: 'Windows child desktop (RDP)',
-    localControllerHostAccessRequired:
-      'Start this connection in the MXU desktop app or in a browser at localhost on the MXU host.',
-    win32ChildSessionBusy:
-      'Another Windows child desktop connection is still starting. Finish or dismiss the Windows sign-in prompt before retrying.',
-    win32ChildSessionConnectTimeout:
-      'The Windows child desktop Provider did not respond in time. Try connecting again.',
-    win32ChildSessionDescription:
-      'Controls the whole child desktop instead of a window on the main desktop. Complete or dismiss any sign-in prompt in Windows.',
-    win32ChildSessionUnsupportedPlatform:
-      'Windows child desktops are only available on Windows hosts.',
-    win32ChildSessionStartFailed:
-      'Could not start the Windows child desktop. Check that your Windows edition supports child sessions, that the MaaFramework Provider is installed, and that the session is free.',
     title: 'Controller',
     selectController: 'Select Controller',
     adb: 'Android Device',
@@ -550,7 +537,19 @@ export default {
     disconnect: 'Disconnect',
     selectDevice: 'Select a device',
     frameworkVersionRequired: 'This connection requires MaaFramework {{version}} or later',
-    deferredWindowDescription: 'Start the app with StartApp and select its window with BindTarget.',
+    methodInvalid: 'Invalid {{field}} in interface.json. Specify one method supported by PI.',
+    windowRegexInvalid: 'Check the window matching regular expressions in interface.json.',
+    browserEndpoint: 'Enter a CDP endpoint',
+    browserExecutable: 'Browser executable (optional)',
+    browserProfile: 'Browser user data directory (optional)',
+    childBusy: 'A Windows child session is already starting.',
+    childFailed: 'Could not connect to the Windows child session. Check system permissions.',
+    childSessionHint:
+      'Once connected, click in the fullscreen preview to use or close apps. Stopping tasks or disconnecting leaves apps running.',
+    childLaunchHint:
+      'This program runs on the main desktop. To launch an app on the child desktop, use the project’s launch task.',
+    childTerminateHint:
+      'Ending processes by name may also close apps with the same name on the main desktop. Use the project’s exit task instead.',
     customControllerNotDeclared: 'This project does not declare the selected custom controller.',
     customConfigInvalid:
       'Check the custom controller’s library and config fields in interface.json.',
@@ -559,7 +558,6 @@ export default {
     iosCaptureMethodInvalid:
       'Use Stream or ScreenshotService for iOS capture, or combine them with | or a comma.',
     iosToolkitRequired: 'Install MaaToolkit alongside MaaFramework to discover iOS devices.',
-    deferredWindow: 'Bind the window during the task',
     selectWindow: 'Select a window',
     noDevices: 'No devices found',
     noWindows: 'No windows found',
@@ -620,6 +618,8 @@ export default {
 
   // Logs
   logs: {
+    compactTitle: 'Logs',
+    compactHistory: 'History',
     title: 'Logs',
     clear: 'Clear',
     autoscroll: 'Auto Scroll',
@@ -677,6 +677,8 @@ export default {
       agentStarted: 'Agent started',
       agentConnected: 'Agent connected',
       agentDisconnected: 'Agent disconnected',
+      agentExited:
+        'Agent process exited unexpectedly ({{status}}), tasks stopped. Please check whether system memory is full, free some memory and try again',
       agentFailed: 'Agent start failed',
       agentLogFloodWarning:
         'Agent is in a log flood state. To avoid performance issues, log display has been paused. The complete log is available in the local log file.',
@@ -828,7 +830,6 @@ export default {
   dashboard: {
     title: 'Dashboard',
     toggle: 'Dashboard View',
-    exit: 'Exit Dashboard',
     instances: 'instances',
     noInstances: 'No instances',
     running: 'Running',

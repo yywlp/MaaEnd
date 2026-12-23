@@ -108,6 +108,7 @@ export function RecentlyClosedPanel({ onClose, anchorRef }: RecentlyClosedPanelP
   const {
     recentlyClosed,
     reopenRecentlyClosed,
+    openInstance,
     removeFromRecentlyClosed,
     clearRecentlyClosed,
     confirmBeforeDelete,
@@ -148,7 +149,7 @@ export function RecentlyClosedPanel({ onClose, anchorRef }: RecentlyClosedPanelP
   }, [onClose]);
 
   const handleReopen = (id: string) => {
-    reopenRecentlyClosed(id);
+    openInstance(reopenRecentlyClosed(id));
     onClose();
   };
 
@@ -204,6 +205,7 @@ export function RecentlyClosedPanel({ onClose, anchorRef }: RecentlyClosedPanelP
             )}
             <button
               onClick={onClose}
+              aria-label={t('common.close')}
               className="p-1 rounded-md hover:bg-bg-hover transition-colors"
             >
               <X className="w-4 h-4 text-text-muted" />
@@ -237,7 +239,7 @@ export function RecentlyClosedPanel({ onClose, anchorRef }: RecentlyClosedPanelP
                     >
                       {item.name}
                     </div>
-                    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                    <div className="flex items-center gap-1 row-action transition-opacity shrink-0">
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -318,7 +320,7 @@ export function RecentlyClosedPanel({ onClose, anchorRef }: RecentlyClosedPanelP
                   </div>
 
                   {/* 第三行：时间 */}
-                  <div className="text-xs text-text-muted/70 mt-1">
+                  <div className="text-xs text-text-muted mt-1">
                     <span>{formatRelativeTime(item.closedAt, t)}</span>
                     <span className="mx-1">·</span>
                     <span>{formatFullTime(item.closedAt)}</span>

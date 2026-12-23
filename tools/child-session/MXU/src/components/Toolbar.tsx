@@ -1,5 +1,5 @@
 import { getControllerDisplayOptions } from '@/utils/controllerDisplay';
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   CheckSquare,
@@ -13,7 +13,6 @@ import {
 } from 'lucide-react';
 import { flushConfig, useAppStore } from '@/stores/appStore';
 import { startChildSession } from '@/utils/childSessionRelay';
-import { isTaskCompatible } from '@/stores/helpers';
 import { maaService, controllerErrorMessage } from '@/services/maaService';
 import { preservesTaskRun } from '@/utils/taskErrors';
 import { ControllerConnectionSupersededError } from '@/utils/controllerErrors';
@@ -34,7 +33,9 @@ import {
   getPretaskItems,
   pretaskName,
   buildPretaskArgs,
+  isQueueTaskCompatible,
   resolveCompatTaskDef,
+  isQueueTaskVisible,
 } from '@/types/pretasks';
 import type { TaskConfig, ControllerConfig, GamescopeInstance } from '@/types/maa';
 import { normalizeAgentConfigs } from '@/types/interface';
@@ -42,6 +43,11 @@ import {
   buildDesktopWindowControllerConfig,
   buildLinuxControllerConfig,
   buildCustomControllerConfig,
+  buildProjectConnection,
+  connectsWithoutTarget,
+  needsControllerTarget,
+  matchControllerTarget,
+  targetName,
   getDesktopWindowFilters,
   findMatchingAdbDevice,
   getLinuxDeviceName,
@@ -50,14 +56,6 @@ import {
 } from '@/utils/controller';
 import { buildIosControllerConfig } from '@/utils/iosController';
 import { buildPlayCoverControllerConfig } from '@/utils/playCoverController';
-import {
-  buildLocalControllerConfig,
-  getLocalControllerConnection,
-  getLocalControllerLabelKey,
-  getLocalControllerTargetName,
-  MIN_LOCAL_CONTROLLER_VERSION,
-  supportsLocalControllerConnections,
-} from '@/utils/localControllerConnection';
 import { SchedulePanel } from './SchedulePanel';
 import type {
   Instance,
@@ -106,7 +104,7 @@ async function discoverLinuxControllerConfig(
   let gamescopeInstance: GamescopeInstance | undefined;
 
   if (needs.needWlrSocket) {
-    const sockets = await maaService.findWlrootsSockets();
+    const sockets = await maaService.findWlrootsSockets(controller.linux?.screencap === 'Weston');
     const matched = savedDevice?.wlrSocketPath
       ? sockets.find((s) => s === savedDevice.wlrSocketPath)
       : sockets[0];
@@ -229,7 +227,6 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
   const instance = getActiveInstance();
   const tasks = instance?.selectedTasks || [];
-  const anyExpanded = tasks.some((t) => t.expanded);
 
   // 获取当前语言的翻译
   const langKey = getInterfaceLangKey(language);
@@ -252,17 +249,20 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
   );
 
   // 全选状态仅考虑兼容当前控制器/资源的任务
-  const allEnabled = useMemo(() => {
-    if (tasks.length === 0) return false;
-    const compatibleTasks = tasks.filter((t) => {
-      const taskDef = resolveCompatTaskDef(projectInterface, t.taskName);
-      return isTaskCompatible(taskDef, currentControllerName, currentResourceName);
-    });
-    return compatibleTasks.length > 0 && compatibleTasks.every((t) => t.enabled);
-  }, [tasks, projectInterface, currentControllerName, currentResourceName]);
-
-  // 只要有启用的任务就可以运行（连接和资源加载会在 startTasksForInstance 中自动处理）
-  const canRun = tasks.some(isTaskSelectedForRun);
+  const visibleTasks = tasks.filter((task) =>
+    isQueueTaskVisible(projectInterface, task.taskName, currentControllerName, currentResourceName),
+  );
+  const anyExpanded = visibleTasks.some((task) => task.expanded);
+  const compatibleTasks = visibleTasks.filter((task) =>
+    isQueueTaskCompatible(
+      projectInterface,
+      task.taskName,
+      currentControllerName,
+      currentResourceName,
+    ),
+  );
+  const allEnabled = compatibleTasks.length > 0 && compatibleTasks.every((task) => task.enabled);
+  const canRun = compatibleTasks.some(isTaskSelectedForRun);
 
   const handleSelectAll = () => {
     if (!instance) return;
@@ -415,8 +415,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
       // 过滤掉不兼容当前控制器/资源的任务
       const compatibleTasks = tasksToRun.filter((t) => {
-        const taskDef = resolveCompatTaskDef(projectInterface, t.taskName);
-        return isTaskCompatible(taskDef, controllerName, resourceName);
+        return isQueueTaskCompatible(projectInterface, t.taskName, controllerName, resourceName);
       });
 
       // 如果有任务因不兼容被跳过，记录警告
@@ -489,26 +488,30 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       const controller = projectInterface?.controller.find((c) => c.name === controllerName);
       const resource = projectInterface?.resource.find((r) => r.name === resourceName);
       const savedDevice = targetInstance.savedDevice;
-      const localConnection = getLocalControllerConnection(controller, savedDevice);
 
       // 检查是否有保存的设备配置
       const hasSavedDevice = Boolean(
-        localConnection ||
-        (savedDevice &&
-          (savedDevice.adbDeviceName ||
-            savedDevice.windowName ||
-            savedDevice.wlrSocketPath ||
-            savedDevice.iosUdid ||
-            savedDevice.playcoverAddress)),
+        savedDevice &&
+        (savedDevice.adbDeviceName ||
+          savedDevice.windowName ||
+          savedDevice.wlrSocketPath ||
+          savedDevice.iosUdid ||
+          savedDevice.playcoverAddress),
       );
       if (!controller) {
         return failStart(t('errors.controllerNotFound'));
+      }
+      if (
+        controller.type === 'Browser' &&
+        needsControllerTarget(controller) &&
+        !savedDevice?.browser?.target_id
+      ) {
+        return failStart(t('controller.selectDevice'));
       }
 
       // 只有依赖 Windows 交互式桌面的实际控制器才受锁屏限制。
       // ADB、Linux 和 PlayCover 均可在锁屏时运行。
       if (
-        localConnection?.type !== 'Win32ChildSession' &&
         requiresUnlockedWorkstation(controller.type) &&
         (await maaService.isWorkstationLocked())
       ) {
@@ -531,23 +534,6 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       }
 
       try {
-        if (localConnection) {
-          if (useAppStore.getState().localConnectionAttempts[targetId]) {
-            return failStart(t('controller.connecting'));
-          }
-          await ensureMaaInitialized();
-          if (!isTargetConnected && !useAppStore.getState().localControllerAccess) {
-            return failStart(t('controller.localControllerHostAccessRequired'));
-          }
-          if (!supportsLocalControllerConnections(useAppStore.getState().maaVersion)) {
-            return failStart(
-              t('controller.frameworkVersionRequired', {
-                version: `v${MIN_LOCAL_CONTROLLER_VERSION}`,
-              }),
-            );
-          }
-        }
-
         let needsReconnect = false;
         let shouldDelayAfterAdbConnected = false;
 
@@ -618,7 +604,6 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           (a) => a.enabled && a.program.trim(),
         );
         let preActionControlStarted = false;
-        let preActionExecuted = false;
 
         if (allPreActions.length > 0) {
           preActionControlStarted = true;
@@ -657,10 +642,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
                 preAction.useCmd ?? false,
               );
               throwIfPreActionStopped(targetId);
-              preActionExecuted = true;
-              // These programs run on the host. Starting one does not replace
-              // the child desktop's controller. Check its actual state below.
-              needsReconnect = localConnection?.type !== 'Win32ChildSession';
+              needsReconnect = true;
 
               if (exitCode !== 0) {
                 log.warn(`实例 ${targetInstance.name}: 前置动作退出码非零:`, exitCode);
@@ -677,14 +659,10 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
             }
 
             // 所有前置程序执行完毕后，等待设备/窗口就绪再连接
-            const shouldWaitAfterPreActions =
-              preActionExecuted &&
-              !!controller &&
-              !localConnection &&
-              !(controller.type === 'Win32' && savedDevice?.deferredWin32Target);
-            if (shouldWaitAfterPreActions && controller) {
+            if (needsReconnect) {
               const controllerType = controller.type;
-              const isWindowType = isDesktopWindowControllerType(controllerType);
+              const isWindowType =
+                !connectsWithoutTarget(controller) && isDesktopWindowControllerType(controllerType);
               log.info(`实例 ${targetInstance.name}: 等待${isWindowType ? '窗口' : '设备'}就绪...`);
               if (isWindowType) {
                 addLog(targetId, {
@@ -715,7 +693,14 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
                     } else {
                       deviceFound = devices.length > 0;
                     }
-                  } else if (isDesktopWindowControllerType(controllerType)) {
+                  } else if (needsControllerTarget(controller)) {
+                    const targets = await maaService.findControllerTargets(
+                      controller.name,
+                      controller.type,
+                      savedDevice?.browser,
+                    );
+                    deviceFound = !!matchControllerTarget(targets, savedDevice);
+                  } else if (isWindowType) {
                     const { classRegex, titleRegex } = getDesktopWindowFilters(controller);
                     const windows = await maaService.findWin32Windows(classRegex, titleRegex);
                     if (savedDevice?.windowName) {
@@ -727,6 +712,13 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
                     deviceFound = true;
                   }
                 } catch (searchErr) {
+                  if (
+                    /BROWSER_ENDPOINT_REQUIRED|PI_CONTROLLER_METHOD_INVALID|PI_CONTROLLER_NOT_DECLARED|CONTROLLER_MAAFW_VERSION_REQUIRED/.test(
+                      String(searchErr),
+                    )
+                  ) {
+                    return failStart(controllerErrorMessage(searchErr));
+                  }
                   log.warn(
                     `实例 ${targetInstance.name}: ${isWindowType ? '窗口' : '设备'}搜索出错:`,
                     searchErr,
@@ -762,7 +754,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
                           }),
                         });
                       }
-                    } else if (isDesktopWindowControllerType(controllerType)) {
+                    } else if (isWindowType) {
                       const { classRegex, titleRegex } = getDesktopWindowFilters(controller);
                       const windows = await maaService.findWin32Windows(classRegex, titleRegex);
                       if (windows.length > 0) {
@@ -815,11 +807,6 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           }
         }
 
-        // A remote WebUI may use a connection already opened on the host, but cannot
-        // open or replace it. Check the existing connection after pre-actions.
-        if (localConnection && !useAppStore.getState().localControllerAccess)
-          needsReconnect = false;
-
         // 前置程序重启了应用，旧连接已失效，重置连接状态以强制重新连接
         if (needsReconnect && isTargetConnected) {
           log.info(`实例 ${targetInstance.name}: 前置程序已重启应用，重置连接状态以重新连接`);
@@ -840,9 +827,6 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
         // 如果未连接（或需要重连），尝试自动连接
         if (!isTargetConnected || needsReconnect) {
-          if (localConnection && !useAppStore.getState().localControllerAccess) {
-            return failStart(t('controller.localControllerHostAccessRequired'));
-          }
           const controllerType = controller?.type;
 
           await ensureMaaInitialized();
@@ -850,24 +834,24 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
             log.warn('创建实例失败（可能已存在）:', err);
           });
 
-          if (
-            localConnection?.type === 'Win32ChildSession' &&
-            !useAppStore.getState().instances.some((instance) => instance.id === targetId)
-          ) {
-            await maaService.destroyInstance(targetId).catch(() => {});
-            return false;
-          }
-
           let config: ControllerConfig | null = null;
+          let connectedDevice: SavedDeviceInfo | undefined;
           let deviceName = '';
           let targetType: 'device' | 'window' = 'device';
 
-          if (localConnection) {
-            config = buildLocalControllerConfig(controller, localConnection);
-            deviceName = getLocalControllerTargetName(
-              localConnection,
-              t(getLocalControllerLabelKey(localConnection.type)),
-            );
+          if (needsControllerTarget(controller) || connectsWithoutTarget(controller)) {
+            const local = savedDevice?.browser;
+            const target = needsControllerTarget(controller)
+              ? matchControllerTarget(
+                  await maaService.findControllerTargets(controller.name, controller.type, local),
+                  savedDevice,
+                )
+              : undefined;
+            const connection = buildProjectConnection(controller, target, local);
+            if (!connection) return failStart(t('taskList.autoConnect.noDeviceFound'));
+            config = connection.config;
+            deviceName = target ? targetName(target) : controller.name;
+            connectedDevice = connection.saved;
           } else if (controller?.type === 'IOS') {
             const udid =
               controller.ios?.udid ||
@@ -876,10 +860,6 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
             if (!udid) return failStart(t('taskList.autoConnect.noDeviceFound'));
             config = buildIosControllerConfig(controller, udid);
             deviceName = udid;
-          } else if (controller?.type === 'Win32' && savedDevice?.deferredWin32Target) {
-            config = buildDesktopWindowControllerConfig(controller, 0);
-            deviceName = t('controller.deferredWindow');
-            targetType = 'window';
           } else if (controller?.type === 'Custom') {
             config = buildCustomControllerConfig(controller);
             deviceName = controller.name;
@@ -1017,73 +997,33 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
           onPhaseChange?.('connecting');
 
-          const maxRetries = 3;
+          const maxRetries = config.type === 'Win32ChildSession' ? 1 : 3;
           let connectResult = false;
-          const localAttempt = localConnection
-            ? useAppStore.getState().beginLocalConnectionAttempt(targetId)
-            : undefined;
-          if (localConnection && !localAttempt) return failStart(t('controller.connecting'));
 
-          let unsubscribe: (() => void) | undefined;
-          const cancelled =
-            localAttempt &&
-            new Promise<never>((_, reject) => {
-              unsubscribe = useAppStore.subscribe(
-                (state) => state.localConnectionAttempts[targetId],
-                (current) => {
-                  if (current !== localAttempt)
-                    reject(
-                      new ControllerConnectionSupersededError(t('controller.connectionSuperseded')),
-                    );
-                },
-              );
-            });
-          const interruptible = <T,>(work: Promise<T>) =>
-            cancelled ? Promise.race([work, cancelled]) : work;
-
-          try {
-            for (let retry = 0; retry < maxRetries && !connectResult; retry++) {
-              if (retry > 0) {
-                throwIfPreActionStopped(targetId);
-                log.info(`实例 ${targetInstance.name}: 连接失败，第 ${retry} 次重试...`);
-                addLog(targetId, {
-                  type: 'info',
-                  message: t('taskList.autoConnect.retryConnect', { attempt: retry }),
-                });
-                await interruptible(waitWithStopCheck(2000, targetId));
-              }
-
-              // Start the cache before posting, including native/synthetic callbacks
-              // which can arrive before connectController returns its operation ID.
-              await interruptible(startGlobalCallbackListener());
-              if (
-                localAttempt &&
-                useAppStore.getState().localConnectionAttempts[targetId] !== localAttempt
-              ) {
-                throw new ControllerConnectionSupersededError(t('controller.connectionSuperseded'));
-              }
-              const ctrlId = await interruptible(maaService.connectController(targetId, config));
-              registerCtrlIdName(targetId, ctrlId, deviceName, targetType);
-              // A state-changed notification belongs to the instance, not this request.
-              // Only this globally unique action ID can complete this connection.
-              connectResult = (await interruptible(waitForCtrlResult(ctrlId))) === 'succeeded';
-              if (connectResult && !localAttempt) {
-                if (config.type === 'IOS')
-                  useAppStore.getState().setInstanceSavedDevice(targetId, { iosUdid: config.udid });
-                setInstanceConnectionStatus(targetId, 'Connected');
-              }
+          for (let retry = 0; retry < maxRetries && !connectResult; retry++) {
+            if (retry > 0) {
+              throwIfPreActionStopped(targetId);
+              log.info(`实例 ${targetInstance.name}: 连接失败，第 ${retry} 次重试...`);
+              addLog(targetId, {
+                type: 'info',
+                message: t('taskList.autoConnect.retryConnect', { attempt: retry }),
+              });
+              await waitWithStopCheck(2000, targetId);
             }
-          } finally {
-            unsubscribe?.();
-            if (localAttempt) {
-              const finished = useAppStore
-                .getState()
-                .finishLocalConnectionAttempt(
-                  targetId,
-                  localAttempt,
-                  connectResult ? 'Connected' : 'Disconnected',
-                );
-              if (!finished) connectResult = false;
+
+            // Start the cache before posting, including native/synthetic callbacks
+            // which can arrive before connectController returns its operation ID.
+            await startGlobalCallbackListener();
+            const ctrlId = await maaService.connectController(targetId, config);
+            registerCtrlIdName(targetId, ctrlId, deviceName, targetType);
+            // A state-changed notification belongs to the instance, not this request.
+            // Only this globally unique action ID can complete this connection.
+            connectResult = (await waitForCtrlResult(ctrlId)) === 'succeeded';
+            if (connectResult) {
+              setInstanceConnectionStatus(targetId, 'Connected');
+              if (config.type === 'IOS') connectedDevice = { iosUdid: config.udid };
+              if (connectedDevice)
+                useAppStore.getState().setInstanceSavedDevice(targetId, connectedDevice);
             }
           }
 
@@ -1437,10 +1377,12 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       return started;
     });
 
-    scheduleService.start();
+    // macOS 的时钟由 App 持有，页面切换只替换任务启动回调。
+    const ownsClock = useAppStore.getState().backendOS !== 'macos';
+    if (ownsClock) scheduleService.start();
 
     return () => {
-      scheduleService.stop();
+      if (ownsClock) scheduleService.stop();
       scheduleService.setTriggerCallback(null);
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1593,8 +1535,9 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         notifySettled(false);
         return;
       }
-      const currentInstance = useAppStore.getState().getActiveInstance();
-      if (!currentInstance) {
+      const state = useAppStore.getState();
+      const currentInstance = state.getActiveInstance();
+      if (!currentInstance || state.instanceStarting[currentInstance.id]) {
         notifySettled(false);
         return;
       }
@@ -1685,6 +1628,9 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [instance?.id, instance?.isRunning, isStopping]);
 
+  // 中控台和设置只需要上面的事件与调度监听，不渲染工作区控件。
+  if (currentPage !== 'main') return null;
+
   // canRun 只检查是否有启用的任务；运行中时按钮用于停止，不应禁用
   const isDisabled = (tasks.length === 0 || !canRun) && !isStartStopRunning;
 
@@ -1726,10 +1672,10 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         {/* 全选/取消全选 */}
         <button
           onClick={handleSelectAll}
-          disabled={tasks.length === 0}
+          disabled={compatibleTasks.length === 0}
           className={clsx(
             'flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-sm transition-colors',
-            tasks.length === 0
+            compatibleTasks.length === 0
               ? 'text-text-muted cursor-not-allowed'
               : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
           )}
@@ -1744,10 +1690,10 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         {/* 展开/折叠 */}
         <button
           onClick={handleCollapseAll}
-          disabled={tasks.length === 0}
+          disabled={visibleTasks.length === 0}
           className={clsx(
             'flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-sm transition-colors',
-            tasks.length === 0
+            visibleTasks.length === 0
               ? 'text-text-muted cursor-not-allowed'
               : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
           )}
@@ -1766,6 +1712,8 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         {/* 添加任务 */}
         <button
           id="add-task-button"
+          aria-controls="add-task-panel"
+          aria-expanded={showAddPanel}
           data-skin-tone={showAddPanel ? 'accent' : undefined}
           onClick={onToggleAddPanel}
           className={clsx(
@@ -1786,7 +1734,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
       {/* 右侧执行按钮组 */}
       <div className="flex items-center gap-2 relative">
-        {currentPage === 'main' && <BuiltinSkinCompanion />}
+        <BuiltinSkinCompanion />
         {/* 定时执行按钮和状态气泡 */}
         <ScheduleButton
           enabledCount={instance?.schedulePolicies?.filter((p) => p.enabled).length || 0}
@@ -1821,10 +1769,10 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
               : isStartStopRunning
                 ? 'bg-error hover:bg-error/90 text-white'
                 : isStarting
-                  ? 'bg-success text-white'
+                  ? 'bg-success text-on-accent'
                   : isDisabled
                     ? 'bg-bg-active text-text-tertiary cursor-not-allowed'
-                    : 'bg-accent hover:bg-accent-hover text-white',
+                    : 'accent-action',
           )}
           title={getButtonTitle()}
         >

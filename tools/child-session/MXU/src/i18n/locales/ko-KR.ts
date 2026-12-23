@@ -17,6 +17,7 @@ export default {
     moreSettings: '추가 설정 →',
   },
   pi: {
+    harmonyModifiers: 'HarmonyOS는 조합 단축키를 지원하지 않습니다.',
     missingHotkeyKey: '단축키 “{{combo}}”에 {{placeholder}}에 해당하는 키가 없습니다.',
     PI_DISPLAY_OPTIONS_INVALID: '크기 조정 방식을 하나만 지정하고 양의 정수 크기를 사용하세요.',
     PI_DISPLAY_OPTIONS_UNSUPPORTED:
@@ -46,6 +47,13 @@ export default {
   },
 
   // 타이틀바
+  workspace: {
+    instances: '인스턴스',
+    navigation: '작업 공간 탐색',
+    device: '기기',
+    inspector: '기기 및 실행 상태',
+    selection: '{{total}}개 중 {{selected}}개 선택',
+  },
   titleBar: {
     newTab: '새 탭',
     closeTab: '탭 닫기',
@@ -339,6 +347,7 @@ export default {
 
   // 작업 항목
   taskItem: {
+    jumpToGroup: '{{name}} 그룹의 처음으로 이동',
     options: '옵션 설정',
     noOptions: '설정 가능한 옵션이 없습니다',
     enabled: '활성화됨',
@@ -474,27 +483,6 @@ export default {
 
   // 컨트롤러
   controller: {
-    connectionMode: '연결 방식',
-    harmonyOS: 'HarmonyOS(HDC)',
-    harmonyOSDescription:
-      'MXU 호스트에 hdc를 설치하고 PATH에 추가하세요. 연결된 장치가 정확히 한 대라면 일련번호를 비워 둘 수 있습니다.',
-    harmonyOSSerial: 'HDC 장치 일련번호(선택 사항)',
-    harmonyOSHdcNotFound: 'MXU 호스트의 PATH에서 hdc를 찾을 수 없습니다.',
-    harmonyOSSerialInvalid: '공백 없이 올바른 HDC 장치 일련번호를 입력하세요.',
-    harmonyOSUnavailable: '설치된 MaaFramework에서 HarmonyOS 컨트롤러를 만들 수 없습니다.',
-    win32ChildSession: 'Windows 하위 데스크톱(RDP)',
-    localControllerHostAccessRequired:
-      'MXU 호스트의 데스크톱 앱 또는 localhost로 연 웹 UI에서 이 연결을 시작하세요.',
-    win32ChildSessionBusy:
-      '다른 Windows 하위 데스크톱 연결을 시작하고 있습니다. Windows 로그인 창에서 로그인을 완료하거나 창을 닫은 뒤 다시 시도하세요.',
-    win32ChildSessionConnectTimeout:
-      'Windows 하위 데스크톱 Provider가 제시간에 응답하지 않았습니다. 다시 연결하세요.',
-    win32ChildSessionDescription:
-      '기본 데스크톱의 창 대신 하위 데스크톱 전체를 제어합니다. Windows 로그인 창이 표시되면 그 창에서 로그인하거나 취소하세요.',
-    win32ChildSessionUnsupportedPlatform:
-      'Windows 하위 데스크톱은 Windows 호스트에서만 사용할 수 있습니다.',
-    win32ChildSessionStartFailed:
-      'Windows 하위 데스크톱을 시작하지 못했습니다. Windows 에디션이 하위 세션을 지원하는지, MaaFramework Provider가 설치되어 있는지, 세션이 사용 중이지 않은지 확인하세요.',
     title: '컨트롤러',
     selectController: '컨트롤러 선택',
     adb: 'Android 기기',
@@ -529,7 +517,20 @@ export default {
     disconnect: '연결 해제',
     selectDevice: '기기를 선택하세요',
     frameworkVersionRequired: '이 연결에는 MaaFramework {{version}} 이상이 필요합니다',
-    deferredWindowDescription: 'StartApp으로 앱을 실행한 후 BindTarget으로 창을 선택합니다.',
+    methodInvalid:
+      'interface.json의 {{field}} 값이 잘못되었습니다. PI에서 지원하는 방식 하나를 지정하세요.',
+    windowRegexInvalid: 'interface.json의 창 검색 정규식을 확인하세요.',
+    browserEndpoint: 'CDP 주소를 입력하세요',
+    browserExecutable: '브라우저 실행 파일 (선택 사항)',
+    browserProfile: '사용자 데이터 디렉터리 (선택 사항)',
+    childBusy: 'Windows 자식 세션을 시작하고 있습니다.',
+    childFailed: 'Windows 자식 세션에 연결할 수 없습니다. 시스템 권한을 확인하세요.',
+    childSessionHint:
+      '연결 후 전체 화면 미리보기에서 클릭하여 앱을 조작하거나 종료할 수 있습니다. 작업을 중지하거나 연결을 끊어도 앱은 종료되지 않습니다.',
+    childLaunchHint:
+      '이 프로그램은 기본 데스크톱에서 실행됩니다. 자식 세션에서 앱을 실행하려면 프로젝트에서 제공하는 실행 작업을 사용하세요.',
+    childTerminateHint:
+      '이름으로 프로세스를 종료하면 기본 데스크톱에 있는 같은 이름의 프로그램도 종료될 수 있습니다. 프로젝트에서 제공하는 종료 작업을 사용하세요.',
     customControllerNotDeclared: '선택한 사용자 지정 컨트롤러가 프로젝트에 정의되어 있지 않습니다.',
     customConfigInvalid:
       'interface.json에서 사용자 지정 컨트롤러의 library와 config 필드를 확인하세요.',
@@ -538,7 +539,6 @@ export default {
     iosCaptureMethodInvalid:
       'iOS 화면 캡처에는 Stream 또는 ScreenshotService를 사용하세요. | 또는 쉼표로 조합할 수 있습니다.',
     iosToolkitRequired: 'iOS 기기를 검색하려면 MaaFramework와 같은 위치에 MaaToolkit을 설치하세요.',
-    deferredWindow: '창을 나중에 연결',
     selectWindow: '윈도우를 선택하세요',
     noDevices: '기기를 찾을 수 없습니다',
     noWindows: '윈도우를 찾을 수 없습니다',
@@ -600,6 +600,8 @@ export default {
 
   // 로그
   logs: {
+    compactTitle: '로그',
+    compactHistory: '기록',
     title: '실행 로그',
     clear: '지우기',
     autoscroll: '자동 스크롤',
@@ -656,6 +658,8 @@ export default {
       agentStarted: 'Agent가 시작되었습니다',
       agentConnected: 'Agent가 연결되었습니다',
       agentDisconnected: 'Agent 연결이 끊어졌습니다',
+      agentExited:
+        'Agent 프로세스가 예기치 않게 종료되었습니다 ({{status}}). 작업을 중지했습니다. 시스템 메모리가 부족하지 않은지 확인하고, 메모리를 확보한 후 다시 시도해 주세요',
       agentFailed: 'Agent 시작에 실패했습니다',
       agentLogFloodWarning:
         'Agent가 로그 폭주 상태입니다. 성능 문제를 방지하기 위해 로그 표시를 일시 중지했습니다. 전체 로그는 로컬 로그 파일에서 확인할 수 있습니다.',
@@ -806,7 +810,6 @@ export default {
   dashboard: {
     title: '대시보드',
     toggle: '대시보드 보기',
-    exit: '대시보드 나가기',
     instances: '개의 인스턴스',
     noInstances: '인스턴스가 없습니다',
     running: '실행 중',

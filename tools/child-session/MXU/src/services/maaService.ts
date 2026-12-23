@@ -8,6 +8,7 @@ import type {
   Win32Window,
   GamescopeInstance,
   ControllerConfig,
+  ControllerTarget,
   ConnectionStatus,
   TaskStatus,
   AgentConfig,
@@ -15,7 +16,7 @@ import type {
   ControllerTelemetryInfo,
   InstanceRuntimeInfo,
 } from '@/types/maa';
-import type { IOSConfig } from '@/types/interface';
+import type { IOSConfig, SavedDeviceInfo } from '@/types/interface';
 import { loggers } from '@/utils/logger';
 import { redactSecretsInText } from '@/utils/passwordOptionValues';
 import { localizeTaskError } from '@/utils/taskErrors';
@@ -46,21 +47,27 @@ export function localizeControllerError(error: unknown): unknown {
     if (message.includes(code)) return new Error(i18n.t(`pi.${code}`));
   }
 
+  const invalidMethod = message.match(/PI_CONTROLLER_METHOD_INVALID: ([\w.]+)/);
+  if (invalidMethod) {
+    return new Error(i18n.t('controller.methodInvalid', { field: invalidMethod[1] }));
+  }
+
   const controllerErrors = {
+    BROWSER_ENDPOINT_REQUIRED: 'controller.browserEndpoint',
+    BROWSER_PAGE_NOT_FOUND: 'controller.savedDeviceNotFound',
+    HARMONYOS_DEVICE_NOT_FOUND: 'controller.savedDeviceNotFound',
+    WIN32_CHILD_SESSION_BUSY: 'controller.childBusy',
+    WIN32_CHILD_SESSION_START_FAILED: 'controller.childFailed',
+    WIN32_CHILD_SESSION_CONNECT_TIMEOUT: 'controller.childFailed',
+    WIN32_CHILD_SESSION_UNSUPPORTED_PLATFORM: 'controller.childFailed',
+    PI_CONTROLLER_NOT_DECLARED: 'errors.controllerNotFound',
+    WINDOW_REGEX_INVALID: 'controller.windowRegexInvalid',
     MAAFW_NOT_INITIALIZED: 'maa.notInitialized',
     CUSTOM_CONTROLLER_NOT_DECLARED: 'controller.customControllerNotDeclared',
     CUSTOM_CONTROLLER_CONFIG_INVALID: 'controller.customConfigInvalid',
     CUSTOM_CONTROLLER_LIBRARY_INVALID: 'controller.customLibraryInvalid',
     IOS_CAPTURE_METHOD_INVALID: 'controller.iosCaptureMethodInvalid',
     IOS_TOOLKIT_REQUIRED: 'controller.iosToolkitRequired',
-    HARMONYOS_HDC_NOT_FOUND: 'controller.harmonyOSHdcNotFound',
-    HARMONYOS_SERIAL_INVALID: 'controller.harmonyOSSerialInvalid',
-    HARMONYOS_CONTROLLER_UNAVAILABLE: 'controller.harmonyOSUnavailable',
-    WIN32_CHILD_SESSION_UNSUPPORTED_PLATFORM: 'controller.win32ChildSessionUnsupportedPlatform',
-    WIN32_CHILD_SESSION_START_FAILED: 'controller.win32ChildSessionStartFailed',
-    WIN32_CHILD_SESSION_BUSY: 'controller.win32ChildSessionBusy',
-    WIN32_CHILD_SESSION_CONNECT_TIMEOUT: 'controller.win32ChildSessionConnectTimeout',
-    LOCAL_CONTROLLER_HOST_ACCESS_REQUIRED: 'controller.localControllerHostAccessRequired',
   } as const;
   for (const [code, key] of Object.entries(controllerErrors)) {
     if (message.includes(code)) return new Error(i18n.t(key));
@@ -121,12 +128,10 @@ async function fetchScreenshot(instanceId: string): Promise<Blob | null> {
   return json.dataUrl ? pngDataUrlToBlob(json.dataUrl) : null;
 }
 
-async function syncMaaVersionToStore(version: string, localControllerAccess = true): Promise<void> {
+async function syncMaaVersionToStore(version: string): Promise<void> {
   try {
     const { useAppStore } = await import('@/stores/appStore');
-    const state = useAppStore.getState();
-    state.setMaaInitialized(true, version);
-    state.setLocalControllerAccess(localControllerAccess);
+    useAppStore.getState().setMaaInitialized(true, version);
   } catch (err) {
     log.debug('同步 MaaFramework 版本到 store 失败:', err);
   }
@@ -206,14 +211,12 @@ export const maaService = {
 
     if (!isTauri()) {
       // 浏览器模式：查询后端是否已初始化，直接复用 Tauri WebView 的初始化结果
-      const result = await apiGet<{
-        initialized: boolean;
-        version: string | null;
-        local_controller_access?: boolean;
-      }>('/maa/initialized');
+      const result = await apiGet<{ initialized: boolean; version: string | null }>(
+        '/maa/initialized',
+      );
       const version = result.version ?? '';
       if (result.initialized) {
-        await syncMaaVersionToStore(version || 'unknown', result.local_controller_access === true);
+        await syncMaaVersionToStore(version || 'unknown');
         log.info('MaaFramework 已初始化 (HTTP)，版本:', version || '(未知)');
       } else {
         log.warn('MaaFramework 后端尚未初始化');
@@ -244,13 +247,11 @@ export const maaService = {
   async getVersion(): Promise<string> {
     log.debug('获取 MaaFramework 版本...');
     if (!isTauri()) {
-      const result = await apiGet<{
-        initialized: boolean;
-        version: string | null;
-        local_controller_access?: boolean;
-      }>('/maa/initialized');
+      const result = await apiGet<{ initialized: boolean; version: string | null }>(
+        '/maa/initialized',
+      );
       const version = result.version ?? '';
-      if (version) await syncMaaVersionToStore(version, result.local_controller_access === true);
+      if (version) await syncMaaVersionToStore(version);
       return version;
     }
     const version = await invoke<string>('maa_get_version');
@@ -280,6 +281,20 @@ export const maaService = {
     );
     log.info('版本检查结果:', result);
     return result;
+  },
+
+  async findControllerTargets(
+    name: string,
+    kind: string,
+    browser?: SavedDeviceInfo['browser'],
+  ): Promise<ControllerTarget[]> {
+    const args = { name, kind, endpoint: browser?.endpoint };
+    if (isTauri())
+      return invoke('maa_find_controller_targets', {
+        ...args,
+        userDataDir: browser?.user_data_dir || undefined,
+      });
+    return apiPost('/maa/controller-targets', args);
   },
 
   async findIosDevices(ios?: IOSConfig): Promise<{ udid: string; name: string }[]> {
@@ -352,7 +367,8 @@ export const maaService = {
   /**
    * 查找 WlRoots 可用的 Wayland socket
    */
-  async findWlrootsSockets(): Promise<string[]> {
+  async findWlrootsSockets(weston = false): Promise<string[]> {
+    if (weston) return (await this.findWin32Windows()).map((w) => w.class_name).filter(Boolean);
     log.info('搜索 WlRoots socket...');
     const sockets = isTauri()
       ? await invoke<string[]>('maa_find_wlroots_sockets')
@@ -419,14 +435,16 @@ export const maaService = {
    */
   async connectController(instanceId: string, config: ControllerConfig): Promise<number> {
     log.info('连接控制器, 实例:', instanceId, '类型:', config.type);
-    log.debug('控制器配置:', config);
+    if (config.type !== 'Browser') log.debug('控制器配置:', config);
 
     try {
       if (!isTauri()) {
         log.info('浏览器环境，调用 HTTP API 连接控制器');
         const result = await apiPost<{ connId: number }>(
           `/maa/instances/${instanceId}/connect`,
-          config,
+          config.type === 'Browser'
+            ? { ...config, executable: undefined, user_data_dir: undefined }
+            : config,
         );
         return result.connId;
       }

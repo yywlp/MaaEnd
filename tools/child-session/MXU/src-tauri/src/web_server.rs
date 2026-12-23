@@ -3,14 +3,13 @@
 //! 基于 axum 提供 HTTP API，供浏览器客户端（本机/局域网/公网）访问。
 //! 与 Tauri invoke IPC 并列，实现同一套后端状态的双通道访问。
 
-use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        ConnectInfo, State,
+        State,
     },
     http::{header, HeaderMap, Method, StatusCode},
     response::IntoResponse,
@@ -241,6 +240,10 @@ pub async fn start_web_server(
         // Maa 设备扫描
         .route("/maa/devices", get(handle_get_adb_devices))
         .route("/maa/ios-devices", get(handle_get_ios_devices))
+        .route(
+            "/maa/controller-targets",
+            axum::routing::post(handle_controller_targets),
+        )
         .route("/maa/windows", get(handle_get_win32_windows))
         .route("/maa/wlroots-sockets", get(handle_get_wlroots_sockets))
         .route(
@@ -444,12 +447,7 @@ pub async fn start_web_server(
                     actual_port
                 );
             }
-            if let Err(e) = axum::serve(
-                listener,
-                app.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .await
-            {
+            if let Err(e) = axum::serve(listener, app).await {
                 log::error!("Web server error: {}", e);
             }
         }
@@ -639,7 +637,7 @@ async fn handle_put_config(
     Json(request): Json<ConfigSaveRequest>,
 ) -> impl IntoResponse {
     let client_id = request.client_id.clone();
-    match state.app_config.save_config(request) {
+    match state.app_config.save_web_config(request) {
         Ok(snapshot) => {
             emit_config_changed(&state.app_handle, &client_id, &snapshot.revision);
             Json(snapshot).into_response()
@@ -674,11 +672,7 @@ async fn handle_get_maa_state(State(state): State<WebState>) -> impl IntoRespons
 
 /// GET /api/maa/initialized
 /// 返回 Maa 库初始化状态及版本号
-async fn handle_get_maa_initialized(
-    State(state): State<WebState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-) -> impl IntoResponse {
+async fn handle_get_maa_initialized(State(state): State<WebState>) -> impl IntoResponse {
     let lib_dir_set = match state.maa_state.lib_dir.lock() {
         Ok(lib_dir) => lib_dir.is_some(),
         Err(_) => {
@@ -709,7 +703,6 @@ async fn handle_get_maa_initialized(
     Json(serde_json::json!({
         "initialized": initialized,
         "version": version,
-        "local_controller_access": local_controller_request_allowed(peer.ip(), &headers, cfg!(debug_assertions)),
     }))
     .into_response()
 }
@@ -774,34 +767,37 @@ fn controller_origin_allowed(headers: &HeaderMap, dev: bool) -> bool {
     dev && source.port_u16() == Some(1420) && source.host().eq_ignore_ascii_case(target.host())
 }
 
-fn local_controller_request_allowed(peer: IpAddr, headers: &HeaderMap, dev: bool) -> bool {
-    use axum::http::{uri::Authority, Uri};
+#[derive(serde::Deserialize)]
+struct TargetRequest {
+    name: String,
+    kind: String,
+    endpoint: Option<String>,
+}
 
-    fn loopback_host(authority: &Authority) -> bool {
-        let host = authority.host();
-        host.eq_ignore_ascii_case("localhost")
-            || host
-                .trim_matches(['[', ']'])
-                .parse::<IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())
+async fn handle_controller_targets(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Json(request): Json<TargetRequest>,
+) -> impl IntoResponse {
+    if !controller_origin_allowed(&headers, cfg!(debug_assertions)) {
+        return StatusCode::FORBIDDEN.into_response();
     }
-
-    // Keep host-local controller startup off the unauthenticated LAN API. Fetch
-    // Metadata may describe a public proxy origin, never the actual TCP peer.
-    peer.is_loopback()
-        && headers
-            .get(header::HOST)
-            .and_then(|value| value.to_str().ok()?.parse::<Authority>().ok())
-            .is_some_and(|host| !host.as_str().contains('@') && loopback_host(&host))
-        && headers.get(header::ORIGIN).is_none_or(|value| {
-            value
-                .to_str()
-                .ok()
-                .and_then(|value| value.parse::<Uri>().ok())
-                .and_then(|uri| uri.authority().cloned())
-                .is_some_and(|origin| loopback_host(&origin))
-        })
-        && controller_origin_allowed(headers, dev)
+    match crate::commands::pi_controller::find_targets(
+        state.app_config,
+        request.name,
+        request.kind,
+        request.endpoint,
+        None,
+    )
+    .await
+    {
+        Ok(targets) => Json(targets).into_response(),
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response(),
+    }
 }
 
 async fn handle_get_ios_devices(
@@ -882,7 +878,7 @@ async fn handle_destroy_instance(
     State(state): State<WebState>,
     axum::extract::Path(instance_id): axum::extract::Path<String>,
 ) -> impl IntoResponse {
-    match destroy_instance_impl(&state.maa_state, &instance_id) {
+    match destroy_instance_impl(state.maa_state, instance_id).await {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -905,32 +901,35 @@ fn ensure_instance_exists(maa_state: &Arc<MaaState>, instance_id: &str) {
 /// 连接控制器；自动创建不存在的实例
 async fn handle_connect_controller(
     State(state): State<WebState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     axum::extract::Path(instance_id): axum::extract::Path<String>,
     Json(config): Json<ControllerConfig>,
 ) -> impl IntoResponse {
-    if matches!(config, ControllerConfig::Custom { .. })
-        && !controller_origin_allowed(&headers, cfg!(debug_assertions))
-    {
+    // A remote client must not choose a host executable or profile directory.
+    if matches!(
+        config,
+        ControllerConfig::Browser {
+            executable: Some(_),
+            ..
+        } | ControllerConfig::Browser {
+            user_data_dir: Some(_),
+            ..
+        }
+    ) {
         return StatusCode::FORBIDDEN.into_response();
     }
     if matches!(
         config,
-        ControllerConfig::HarmonyOS { .. } | ControllerConfig::Win32ChildSession { .. }
-    ) {
-        if !local_controller_request_allowed(peer.ip(), &headers, cfg!(debug_assertions)) {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({ "error": "LOCAL_CONTROLLER_HOST_ACCESS_REQUIRED" })),
-            )
-                .into_response();
-        }
-        // Clients create the instance before connecting. A delayed connection
-        // request must not recreate a deleted instance and leave a Provider behind.
-    } else {
-        ensure_instance_exists(&state.maa_state, &instance_id);
+        ControllerConfig::Custom { .. }
+            | ControllerConfig::Win32ChildSession { .. }
+            | ControllerConfig::Win32Deferred { .. }
+            | ControllerConfig::Browser { .. }
+            | ControllerConfig::HarmonyOS { .. }
+    ) && !controller_origin_allowed(&headers, cfg!(debug_assertions))
+    {
+        return StatusCode::FORBIDDEN.into_response();
     }
+    ensure_instance_exists(&state.maa_state, &instance_id);
 
     let app_handle = state.app_handle.clone();
     let callback_instance_id = instance_id.clone();
@@ -1547,7 +1546,7 @@ async fn handle_acknowledge_focus(
 
 #[cfg(test)]
 mod controller_origin_tests {
-    use super::{controller_origin_allowed, local_controller_request_allowed};
+    use super::controller_origin_allowed;
     use axum::http::{header, HeaderMap, HeaderValue};
 
     fn allowed(host: &str, origin: Option<&str>, site: Option<&str>, dev: bool) -> bool {
@@ -1560,41 +1559,6 @@ mod controller_origin_tests {
             headers.insert("sec-fetch-site", HeaderValue::from_str(value).unwrap());
         }
         controller_origin_allowed(&headers, dev)
-    }
-
-    #[test]
-    fn local_controller_startup_requires_loopback_peer_and_same_origin() {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::HOST, HeaderValue::from_static("localhost:12701"));
-        headers.insert(
-            header::ORIGIN,
-            HeaderValue::from_static("http://localhost:12701"),
-        );
-        headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
-        let local = "127.0.0.1".parse().unwrap();
-        assert!(local_controller_request_allowed(local, &headers, false));
-        headers.insert("x-forwarded-for", HeaderValue::from_static("127.0.0.1"));
-        assert!(!local_controller_request_allowed(
-            "192.0.2.50".parse().unwrap(),
-            &headers,
-            false
-        ));
-        headers.insert(
-            header::ORIGIN,
-            HeaderValue::from_static("https://public.example"),
-        );
-        assert!(!local_controller_request_allowed(local, &headers, false));
-        headers.insert(
-            header::ORIGIN,
-            HeaderValue::from_static("http://localhost:9999"),
-        );
-        headers.insert("sec-fetch-site", HeaderValue::from_static("same-site"));
-        assert!(!local_controller_request_allowed(local, &headers, false));
-        headers.remove(header::ORIGIN);
-        headers.remove("sec-fetch-site");
-        assert!(local_controller_request_allowed(local, &headers, false));
-        headers.insert(header::HOST, HeaderValue::from_static("public.example"));
-        assert!(!local_controller_request_allowed(local, &headers, false));
     }
 
     #[test]

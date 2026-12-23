@@ -138,6 +138,9 @@ export function normalizeAgentConfigs(
 export const CONTROLLER_TYPES = [
   'Adb',
   'IOS',
+  'HarmonyOS',
+  'Win32ChildSession',
+  'Browser',
   'Win32',
   'MacOS',
   'Linux',
@@ -176,6 +179,7 @@ export interface ControllerItem extends ControllerDisplayOptions {
   option?: string[];
   adb?: Record<string, unknown>;
   ios?: IOSConfig;
+  browser?: BrowserConfig;
   win32?: Win32Config;
   macos?: MacOSConfig;
   linux?: LinuxConfig;
@@ -199,12 +203,25 @@ export interface IOSConfig {
   };
 }
 
+export interface BrowserConfig {
+  connection?: 'Attach' | 'Endpoint' | 'Launch';
+  input?: 'Mouse' | 'Touch';
+  endpoint?: string;
+  url_regex?: string;
+  title_regex?: string;
+  url?: string;
+  headless?: boolean;
+  width?: number;
+  height?: number;
+}
+
 export interface Win32Config {
+  deferred_binding?: boolean;
   class_regex?: string;
   window_regex?: string;
   mouse?: string;
   keyboard?: string;
-  screencap?: string | string[];
+  screencap?: string;
 }
 
 export interface MacOSConfig {
@@ -400,16 +417,8 @@ export type OptionValue =
       values: Record<string, string>;
     };
 
-/** Per-instance transport override. These are MXU settings, not PI controller types. */
-export type LocalControllerConnection =
-  | { type: 'HarmonyOS'; serial: string }
-  | { type: 'Win32ChildSession' };
-
 // 保存的设备信息（运行时和配置文件共用）
 export interface SavedDeviceInfo {
-  localConnection?: LocalControllerConnection;
-  /** Let the Win32 pipeline select the window with BindTarget after connecting. */
-  deferredWin32Target?: boolean;
   adbDeviceName?: string;
   /** ADB 设备地址，用于优先恢复连接；旧配置仍可按名称匹配 */
   adbDeviceAddress?: string;
@@ -417,6 +426,8 @@ export interface SavedDeviceInfo {
   wlrSocketPath?: string;
   playcoverAddress?: string;
   iosUdid?: string;
+  harmonyos?: { hdc_path: string; hdc_serial: string };
+  browser?: { target_id?: string; endpoint?: string; executable?: string; user_data_dir?: string };
   /** Linux 控制器：gamescope display 号（gamescope-<n> 的 n，节点 id 会随会话变化，故存 display 号） */
   gamescopeDisplayNo?: number;
   /** Linux 控制器：uinput 输入的物理屏幕分辨率（宽/高） */

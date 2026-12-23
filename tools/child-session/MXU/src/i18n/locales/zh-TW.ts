@@ -17,6 +17,7 @@ export default {
     moreSettings: '更多設定 →',
   },
   pi: {
+    harmonyModifiers: '鴻蒙裝置不支援組合快捷鍵。',
     missingHotkeyKey: '快速鍵「{{combo}}」缺少 {{placeholder}} 引用的按鍵。',
     PI_DISPLAY_OPTIONS_INVALID: '請只設定一種截圖縮放模式，並使用正整數尺寸。',
     PI_DISPLAY_OPTIONS_UNSUPPORTED: '目前的 MaaFramework 不支援此截圖模式，請更新資源包。',
@@ -45,6 +46,13 @@ export default {
   },
 
   // 標題列
+  workspace: {
+    instances: '實例',
+    navigation: '工作區導覽',
+    device: '裝置',
+    inspector: '裝置與執行狀態',
+    selection: '已選 {{selected}} / {{total}}',
+  },
   titleBar: {
     newTab: '新標籤頁',
     closeTab: '關閉標籤頁',
@@ -331,6 +339,7 @@ export default {
 
   // 任務项
   taskItem: {
+    jumpToGroup: '回到「{{name}}」群組開頭',
     options: '設定選項',
     noOptions: '無可設定選項',
     enabled: '已啟用',
@@ -464,25 +473,6 @@ export default {
 
   // 控制器
   controller: {
-    connectionMode: '連線方式',
-    harmonyOS: 'HarmonyOS（HDC）',
-    harmonyOSDescription:
-      '請在執行 MXU 的主機上安裝 hdc 並將其加入 PATH。只有一台裝置連線時可留空序號。',
-    harmonyOSSerial: 'HDC 裝置序號（選填）',
-    harmonyOSHdcNotFound: '在 MXU 主機的 PATH 中找不到 hdc。',
-    harmonyOSSerialInvalid: '請輸入有效的 HDC 裝置序號，序號不能含空白。',
-    harmonyOSUnavailable: '已安裝的 MaaFramework 無法建立 HarmonyOS 控制器。',
-    win32ChildSession: 'Windows 子桌面（RDP）',
-    localControllerHostAccessRequired:
-      '請在執行 MXU 的主機上使用桌面應用程式，或透過 localhost 開啟的 Web UI 發起連線。',
-    win32ChildSessionBusy:
-      '另一個 Windows 子桌面連線正在啟動。請先完成或關閉 Windows 登入視窗，再重試。',
-    win32ChildSessionConnectTimeout: 'Windows 子桌面的 Provider 回應逾時。請重新連線。',
-    win32ChildSessionDescription:
-      '控制整個子桌面，不使用主桌面的視窗。如果 Windows 彈出登入視窗，請在系統視窗中完成或取消登入。',
-    win32ChildSessionUnsupportedPlatform: '只有 Windows 主機支援 Windows 子桌面。',
-    win32ChildSessionStartFailed:
-      '無法啟動 Windows 子桌面。請確認目前的 Windows 版本支援子工作階段、已安裝 MaaFramework Provider，且工作階段未被占用。',
     title: '控制器',
     selectController: '選擇控制器',
     adb: 'Android 裝置',
@@ -514,13 +504,23 @@ export default {
     disconnect: '中斷連接',
     selectDevice: '請選擇裝置',
     frameworkVersionRequired: '此連線需要 MaaFramework {{version}} 或更新版本',
-    deferredWindowDescription: '用 StartApp 啟動程式，再用 BindTarget 選擇視窗。',
+    methodInvalid: 'interface.json 中的 {{field}} 值無效，請依 PI 協定指定一種支援的方式。',
+    windowRegexInvalid: '請檢查 interface.json 中的視窗比對正規表示式。',
+    browserEndpoint: '請輸入 CDP 位址',
+    browserExecutable: '瀏覽器執行檔路徑（選填）',
+    browserProfile: '瀏覽器使用者資料目錄（選填）',
+    childBusy: '正在連線 Windows 子桌面，請稍候。',
+    childFailed: '無法連線 Windows 子桌面，請檢查系統授權。',
+    childSessionHint:
+      '連線後，可在全螢幕預覽中點選操作或結束應用程式。停止任務或中斷連線不會關閉應用程式。',
+    childLaunchHint: '此程式在主桌面執行。若要在子桌面啟動應用程式，請使用專案提供的啟動任務。',
+    childTerminateHint:
+      '依名稱結束處理程序也可能關閉主桌面的同名程式。建議使用專案提供的關閉任務。',
     customControllerNotDeclared: '目前專案未宣告所選的自訂控制器。',
     customConfigInvalid: '請檢查 interface.json 中自訂控制器的 library 和 config 欄位。',
     customLibraryInvalid: '自訂控制器動態程式庫必須是專案目錄中可讀取的檔案。',
     iosCaptureMethodInvalid: 'iOS 截圖方式支援 Stream 和 ScreenshotService，可用 | 或逗號組合。',
     iosToolkitRequired: '請將 MaaToolkit 安裝至 MaaFramework 執行階段目錄，以搜尋 iOS 裝置。',
-    deferredWindow: '任務執行時再綁定視窗',
     selectWindow: '請選擇視窗',
     noDevices: '未找到裝置',
     noWindows: '未找到視窗',
@@ -580,6 +580,8 @@ export default {
 
   // 日誌/資訊流
   logs: {
+    compactTitle: '日誌',
+    compactHistory: '歷史',
     title: '執行日誌',
     clear: '清空',
     autoscroll: '自動捲動',
@@ -636,6 +638,8 @@ export default {
       agentStarted: 'Agent 已啟動',
       agentConnected: 'Agent 已連接',
       agentDisconnected: 'Agent 已中斷',
+      agentExited:
+        'Agent 程序意外結束（{{status}}），已停止任務。請檢查系統記憶體是否已滿，釋放記憶體後重試',
       agentFailed: 'Agent 啟動失敗',
       agentLogFloodWarning:
         'Agent 處於日誌風暴狀態，為避免效能問題已暫停顯示日誌，完整日誌可在本機日誌檔案中查看',
@@ -773,7 +777,6 @@ export default {
   dashboard: {
     title: '中控台',
     toggle: '中控台檢視',
-    exit: '退出中控台',
     instances: '個執行個體',
     noInstances: '暫無執行個體',
     running: '執行中',

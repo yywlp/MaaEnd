@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use tauri::State;
 
-use maa_framework::controller::{AdbControllerBuilder, Controller, HarmonyOSControllerBuilder};
+use maa_framework::controller::{AdbControllerBuilder, Controller};
 use maa_framework::resource::Resource;
 use maa_framework::tasker::Tasker;
 #[cfg(target_os = "macos")]
@@ -27,7 +27,6 @@ use super::utils::{emit_callback_event, get_maafw_dir, handle_task_callback, nor
 
 /// MaaFramework 最小支持版本
 const MIN_MAAFW_VERSION: &str = "5.12.1";
-const MIN_MAAFW_61_CONTROLLER_VERSION: &str = "6.1.0-beta.1";
 
 /// Linux 控制器所需的最小 MaaFramework 版本（libei 输入 / gamescope 发现 / Portal 辅助）
 #[cfg(target_os = "linux")]
@@ -401,44 +400,46 @@ pub(super) fn require_controller_version(minimum: semver::Version) -> Result<(),
     }
 }
 
+fn create_win32_controller(
+    handle: Option<std::num::NonZeroU64>,
+    screencap: u64,
+    mouse: u64,
+    keyboard: u64,
+) -> Result<Controller, String> {
+    use maa_framework::common::{Win32InputMethod, Win32ScreencapMethod};
+    if keyboard == Win32InputMethod::ANCHORED_TOUCH.bits() {
+        return Err("PI_CONTROLLER_METHOD_INVALID: win32.keyboard".into());
+    }
+    Controller::new_win32(
+        handle.map_or(0, std::num::NonZeroU64::get) as *mut std::ffi::c_void,
+        Win32ScreencapMethod::from_bits_truncate(screencap).bits(),
+        Win32InputMethod::from_bits_truncate(mouse).bits(),
+        Win32InputMethod::from_bits_truncate(keyboard).bits(),
+    )
+    .map_err(|e| e.to_string())
+}
+
 fn supports_win32_rebinding() -> bool {
     require_controller_version(semver::Version::new(6, 0, 0)).is_ok()
 }
 
-fn require_maafw_61_controller() -> Result<(), String> {
-    require_controller_version(semver::Version::parse(MIN_MAAFW_61_CONTROLLER_VERSION).unwrap())
-}
-
-fn controller_is_poolable(config: &ControllerConfig, win32_rebinding: bool) -> bool {
-    match config {
-        // The child desktop belongs to one instance, not to all equivalent configurations.
-        ControllerConfig::Win32ChildSession { .. } => false,
-        // Empty serial means exactly one device at connection time, not the last device seen.
-        ControllerConfig::HarmonyOS { serial, .. } => !serial.is_empty(),
-        // BindTarget can redirect input and screenshots independently in each instance.
-        ControllerConfig::Win32 { .. } => !win32_rebinding,
+fn can_pool_controller(
+    project: &super::AppConfigState,
+    config: &ControllerConfig,
+) -> Result<bool, String> {
+    Ok(match config {
+        ControllerConfig::HarmonyOS { name, .. } => {
+            // Reuse still requires a matching declaration in the current project.
+            super::pi_controller::declaration(project, name, "HarmonyOS")?;
+            true
+        }
+        // A bound window, browser process or child desktop belongs to this instance.
+        ControllerConfig::Win32 { .. } => !supports_win32_rebinding(),
+        ControllerConfig::Win32Deferred { .. }
+        | ControllerConfig::Win32ChildSession { .. }
+        | ControllerConfig::Browser { .. } => false,
         _ => true,
-    }
-}
-
-fn resolve_hdc_in_path(path: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
-    let executable = if cfg!(windows) { "hdc.exe" } else { "hdc" };
-    std::env::split_paths(path)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(executable))
-        .find(|file| {
-            let Ok(metadata) = file.metadata() else {
-                return false;
-            };
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if metadata.permissions().mode() & 0o111 == 0 {
-                    return false;
-                }
-            }
-            metadata.is_file()
-        })
+    })
 }
 
 fn prepare_win32_child_session(
@@ -770,6 +771,13 @@ pub async fn maa_find_adb_devices(
     find_adb_devices_impl(state.inner().clone()).await
 }
 
+fn compile_window_filter(pattern: Option<&str>) -> Result<Option<regex::Regex>, String> {
+    pattern
+        .map(regex::Regex::new)
+        .transpose()
+        .map_err(|_| "WINDOW_REGEX_INVALID".to_string())
+}
+
 /// 查找桌面窗口的内部实现（可从 Tauri 命令和 HTTP 处理器共享调用）
 pub async fn find_win32_windows_impl(
     state: Arc<MaaState>,
@@ -777,6 +785,9 @@ pub async fn find_win32_windows_impl(
     window_regex: Option<String>,
 ) -> Result<Vec<Win32Window>, String> {
     tokio::task::spawn_blocking(move || {
+        let class_re = compile_window_filter(class_regex.as_deref())?;
+        let window_re = compile_window_filter(window_regex.as_deref())?;
+
         #[cfg(target_os = "macos")]
         ensure_macos_requirements(false)?;
 
@@ -787,11 +798,6 @@ pub async fn find_win32_windows_impl(
         .map_err(|e| e.to_string())?;
         #[cfg(not(target_os = "macos"))]
         let windows = Toolkit::find_desktop_windows().map_err(|e| e.to_string())?;
-
-        let class_re = class_regex.as_ref().and_then(|r| regex::Regex::new(r).ok());
-        let window_re = window_regex
-            .as_ref()
-            .and_then(|r| regex::Regex::new(r).ok());
 
         let mut result_windows = Vec::new();
 
@@ -946,8 +952,17 @@ pub fn maa_create_instance(state: State<Arc<MaaState>>, instance_id: String) -> 
     Ok(())
 }
 
-/// 销毁实例的内部实现（可从 Tauri 命令和 HTTP 处理器共享调用）
-pub fn destroy_instance_impl(state: &Arc<MaaState>, instance_id: &str) -> Result<(), String> {
+/// 子桌面和浏览器析构可能需要等待子进程退出。
+pub async fn destroy_instance_impl(
+    state: Arc<MaaState>,
+    instance_id: String,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || destroy_instance(&state, &instance_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn destroy_instance(state: &MaaState, instance_id: &str) -> Result<(), String> {
     info!("destroy_instance_impl called, instance_id: {}", instance_id);
 
     let removed = {
@@ -1003,39 +1018,41 @@ pub fn destroy_instance_impl(state: &Arc<MaaState>, instance_id: &str) -> Result
     Ok(())
 }
 
-#[cfg(windows)]
-pub(crate) fn close_win32_child_sessions(state: &Arc<MaaState>) {
+pub(crate) fn close_controller_sessions(state: &MaaState) {
     let ids: Vec<_> = match state.instances.lock() {
         Ok(instances) => instances
             .iter()
             .filter(|(_, instance)| {
                 matches!(
                     instance.controller_config,
-                    Some(ControllerConfig::Win32ChildSession { .. })
+                    Some(
+                        ControllerConfig::Win32ChildSession { .. }
+                            | ControllerConfig::Browser { .. }
+                    )
                 )
             })
             .map(|(id, _)| id.clone())
             .collect(),
         Err(err) => {
-            warn!("Could not list Windows child sessions for shutdown: {err}");
+            warn!("Could not list controller sessions for shutdown: {err}");
             return;
         }
     };
     for id in ids {
-        if let Err(err) = destroy_instance_impl(state, &id) {
-            warn!("Could not close Windows child session for instance {id}: {err}");
+        if let Err(err) = destroy_instance(state, &id) {
+            warn!("Could not close controller session for instance {id}: {err}");
         }
     }
 }
 
 /// 销毁实例
 #[tauri::command]
-pub fn maa_destroy_instance(
-    state: State<Arc<MaaState>>,
+pub async fn maa_destroy_instance(
+    state: State<'_, Arc<MaaState>>,
     instance_id: String,
 ) -> Result<(), String> {
     info!("maa_destroy_instance called, instance_id: {}", instance_id);
-    destroy_instance_impl(&state, &instance_id)
+    destroy_instance_impl(state.inner().clone(), instance_id).await
 }
 
 // ============================================================================
@@ -1094,8 +1111,17 @@ pub async fn connect_controller_impl(
         if !request.is_active() {
             return Err("CONTROLLER_CONNECTION_SUPERSEDED".to_string());
         }
-        if is_child_session {
-            require_maafw_61_controller()?;
+        if matches!(
+            config,
+            ControllerConfig::Win32Deferred { .. }
+                | ControllerConfig::Win32ChildSession { .. }
+                | ControllerConfig::Browser { .. }
+                | ControllerConfig::HarmonyOS { .. }
+        ) {
+            require_controller_version(semver::Version::parse("6.1.0-rc.1").unwrap())?;
+        }
+        if let ControllerConfig::Win32ChildSession { name, .. } = &config {
+            super::pi_controller::declaration(&app_config, name, "Win32ChildSession")?;
             config.display_options().validate()?;
             if prepare_win32_child_session(&state_arc, &instance_id, &request, &config, &on_event)?
             {
@@ -1103,10 +1129,7 @@ pub async fn connect_controller_impl(
             }
         }
 
-        let poolable = controller_is_poolable(
-            &config,
-            matches!(config, ControllerConfig::Win32 { .. }) && supports_win32_rebinding(),
-        );
+        let poolable = can_pool_controller(&app_config, &config)?;
         // ControllerPool: 检查是否有可复用的已连接控制器
         let pooled = if poolable {
             let pool = state_arc
@@ -1165,10 +1188,9 @@ pub async fn connect_controller_impl(
         }
 
         info!(
-            "ControllerPool miss: creating new controller for {:?}",
-            config
+            "ControllerPool miss: creating new controller for {}",
+            instance_id
         );
-
         let controller = match &config {
             ControllerConfig::Adb {
                 adb_path,
@@ -1201,48 +1223,26 @@ pub async fn connect_controller_impl(
                     .build()
                     .map_err(|e| e.to_string())?
             }
-            ControllerConfig::HarmonyOS { serial, .. } => {
-                require_maafw_61_controller()?;
-                if serial.starts_with('-')
-                    || serial.chars().any(|c| c.is_whitespace() || c.is_control())
-                {
-                    return Err("HARMONYOS_SERIAL_INVALID".into());
-                }
-                // Do not accept a path from the frontend, nor look in the working directory.
-                let hdc = std::env::var_os("PATH")
-                    .as_deref()
-                    .and_then(resolve_hdc_in_path)
-                    .ok_or("HARMONYOS_HDC_NOT_FOUND")?;
-                let hdc = hdc.to_str().ok_or("HARMONYOS_HDC_NOT_FOUND")?;
-                HarmonyOSControllerBuilder::new(hdc)
-                    .serial(serial)
-                    .build()
-                    .map_err(|e| format!("HARMONYOS_CONTROLLER_UNAVAILABLE: {e}"))?
-            }
-            ControllerConfig::Win32 {
-                handle,
-                screencap_method,
-                mouse_method,
-                keyboard_method,
+            ControllerConfig::HarmonyOS {
+                hdc_path,
+                hdc_serial,
                 ..
-            } => {
-                if *handle == 0 && !supports_win32_rebinding() {
-                    return Err("CONTROLLER_MAAFW_VERSION_REQUIRED: v6.0.0".into());
-                }
-                let hwnd = *handle as *mut std::ffi::c_void;
-                Controller::new_win32(
-                    hwnd,
-                    maa_framework::common::Win32ScreencapMethod::from_bits_truncate(
-                        *screencap_method,
-                    )
-                    .bits(),
-                    maa_framework::common::Win32InputMethod::from_bits_truncate(*mouse_method)
-                        .bits(),
-                    maa_framework::common::Win32InputMethod::from_bits_truncate(*keyboard_method)
-                        .bits(),
-                )
-                .map_err(|e| e.to_string())?
-            }
+            } => super::pi_controller::harmonyos(hdc_path, hdc_serial)?,
+            ControllerConfig::Browser {
+                name,
+                target_id,
+                endpoint,
+                executable,
+                user_data_dir,
+                ..
+            } => super::pi_controller::browser(
+                &app_config,
+                name,
+                target_id,
+                endpoint.as_deref(),
+                executable.clone(),
+                user_data_dir.clone(),
+            )?,
             ControllerConfig::Win32ChildSession { .. } => {
                 #[cfg(windows)]
                 {
@@ -1256,6 +1256,28 @@ pub async fn connect_controller_impl(
                 #[cfg(not(windows))]
                 return Err("WIN32_CHILD_SESSION_UNSUPPORTED_PLATFORM".into());
             }
+            ControllerConfig::Win32Deferred {
+                name,
+                screencap_method,
+                mouse_method,
+                keyboard_method,
+                ..
+            } => {
+                super::pi_controller::check_deferred(&app_config, name)?;
+                create_win32_controller(None, *screencap_method, *mouse_method, *keyboard_method)?
+            }
+            ControllerConfig::Win32 {
+                handle,
+                screencap_method,
+                mouse_method,
+                keyboard_method,
+                ..
+            } => create_win32_controller(
+                Some(*handle),
+                *screencap_method,
+                *mouse_method,
+                *keyboard_method,
+            )?,
             ControllerConfig::MacOS {
                 handle,
                 screencap_method,
@@ -1463,9 +1485,8 @@ pub async fn connect_controller_impl(
 #[cfg(test)]
 mod tests {
     use super::{
-        begin_controller_connection, controller_is_poolable, destroy_instance_impl,
-        macos_maafw_version_supported, macos_system_version_supported, macos_window_id,
-        resolve_hdc_in_path, wait_for_win32_child_connection, CallbackGuard, Duration, MaaStatus,
+        begin_controller_connection, destroy_instance, macos_maafw_version_supported,
+        macos_system_version_supported, macos_window_id,
     };
     use crate::commands::types::{
         ControllerConfig, ControllerEventSubscribers, InstanceRuntime, MaaState,
@@ -1508,26 +1529,19 @@ mod tests {
     }
 
     #[test]
-    fn only_explicit_hdc_targets_can_use_the_controller_pool() {
-        let config = |value| serde_json::from_value::<ControllerConfig>(value).unwrap();
-        let serial = serde_json::json!({ "type": "HarmonyOS", "serial": "serial" });
-        let arbitrary_path = serde_json::json!({
-            "type": "HarmonyOS", "serial": "serial", "hdc_path": "/client/path/hdc"
-        });
-        assert_eq!(config(serial.clone()), config(arbitrary_path));
-        assert!(controller_is_poolable(&config(serial), true));
-        assert!(!controller_is_poolable(
-            &config(serde_json::json!({ "type": "HarmonyOS" })),
-            true
-        ));
-        assert!(!controller_is_poolable(
-            &config(serde_json::json!({ "type": "Win32ChildSession" })),
-            true
-        ));
+    fn invalid_window_filters_do_not_fall_back_to_all_windows() {
+        assert!(super::compile_window_filter(None).unwrap().is_none());
+        assert!(super::compile_window_filter(Some("[")).is_err());
+        let filter = super::compile_window_filter(Some("^Endfield$"))
+            .unwrap()
+            .unwrap();
+        assert!(filter.is_match("Endfield"));
+        assert!(!filter.is_match("Other"));
     }
 
     #[test]
     fn win32_child_handshake_reports_completion_timeout_and_cancellation() {
+        use super::{wait_for_win32_child_connection, CallbackGuard, Duration, MaaStatus};
         let request = CallbackGuard::default();
         assert_eq!(
             wait_for_win32_child_connection(&request, Duration::ZERO, || MaaStatus::FAILED),
@@ -1547,21 +1561,64 @@ mod tests {
     }
 
     #[test]
-    fn hdc_resolution_only_uses_absolute_host_path_entries() {
-        let path = tempfile::tempdir().unwrap();
-        let hdc = path
-            .path()
-            .join(if cfg!(windows) { "hdc.exe" } else { "hdc" });
-        std::fs::write(&hdc, "test fixture, not executed").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert!(resolve_hdc_in_path(path.path().as_os_str()).is_none());
-            std::fs::set_permissions(&hdc, std::fs::Permissions::from_mode(0o700)).unwrap();
+    fn controller_requests_require_native_targets() {
+        let win32 = |handle: u64| {
+            serde_json::from_value::<ControllerConfig>(serde_json::json!({
+                "type": "Win32", "handle": handle, "screencap_method": 1,
+                "mouse_method": 1, "keyboard_method": 1
+            }))
+        };
+        assert!(win32(42).is_ok());
+        assert!(win32(0).is_err());
+        for kind in ["Win32ChildSession", "HarmonyOS"] {
+            assert!(
+                serde_json::from_value::<ControllerConfig>(serde_json::json!({
+                    "type": kind
+                }))
+                .is_err()
+            );
         }
-        let search_path = std::env::join_paths([std::path::Path::new("."), path.path()]).unwrap();
-        assert_eq!(resolve_hdc_in_path(&search_path), Some(hdc));
-        assert!(resolve_hdc_in_path(std::ffi::OsStr::new(".")).is_none());
+    }
+
+    #[test]
+    fn harmonyos_reuse_requires_a_matching_pi_declaration() {
+        let project = crate::commands::AppConfigState::default();
+        let config = serde_json::from_value(serde_json::json!({
+            "type": "HarmonyOS", "name": "phone", "hdc_path": "hdc", "hdc_serial": "serial"
+        }))
+        .unwrap();
+        for kind in ["HarmonyOS", "Adb"] {
+            *project.project_interface.lock().unwrap() = Some(serde_json::json!({
+                "controller": [{"name": "phone", "type": kind}]
+            }));
+            let allowed = super::can_pool_controller(&project, &config);
+            if kind == "HarmonyOS" {
+                assert_eq!(allowed, Ok(true));
+            } else {
+                assert_eq!(allowed, Err("PI_CONTROLLER_NOT_DECLARED".into()));
+            }
+        }
+    }
+
+    #[test]
+    fn shutdown_releases_browser_and_child_sessions() {
+        let state = MaaState::default();
+        for kind in ["Browser", "Win32ChildSession", "HarmonyOS"] {
+            let config = serde_json::from_value(serde_json::json!({
+                "type": kind, "name": kind, "target_id": "", "hdc_path": "hdc", "hdc_serial": "serial"
+            })).unwrap();
+            state
+                .instances
+                .lock()
+                .unwrap()
+                .entry(kind.into())
+                .or_default()
+                .controller_config = Some(config);
+        }
+        super::close_controller_sessions(&state);
+        let instances = state.instances.lock().unwrap();
+        assert_eq!(instances.len(), 1);
+        assert!(instances.contains_key("HarmonyOS"));
     }
 
     #[test]
@@ -1578,7 +1635,7 @@ mod tests {
         let old_completion = Arc::clone(&state.instances.lock().unwrap()["same-id"].run_completion);
         assert!(old_completion.begin());
         let old_request = begin_controller_connection(&state, "same-id").unwrap();
-        destroy_instance_impl(&state, "same-id").unwrap();
+        destroy_instance(&state, "same-id").unwrap();
         state
             .instances
             .lock()
