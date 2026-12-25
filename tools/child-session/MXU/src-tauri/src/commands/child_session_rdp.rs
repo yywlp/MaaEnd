@@ -63,6 +63,9 @@ struct RdpHost {
     disp: IDispatch,
     view_only: bool,
     connected: bool,
+    /// 宿主窗口当前是否正在子会话页的预览槽里展示（embed 后 true，park 后 false）。
+    /// 仅预连接（`ensure_connected_hidden`）出来的宿主必须保持隐藏。
+    visible: bool,
 }
 
 // SAFETY: 宿主只在主线程使用；IDispatch 是进程内 COM 指针，跨线程仅用于 Mutex 保护下的存取。
@@ -676,6 +679,7 @@ fn ensure_host(owner: isize, width: i32, height: i32) -> windows::core::Result<i
             disp,
             view_only: true,
             connected: false,
+            visible: false,
         });
         Ok(handle)
     }
@@ -704,6 +708,7 @@ pub fn embed(owner: isize, x: i32, y: i32, w: i32, h: i32) -> Result<(), String>
         .map_err(|err| err.to_string())?;
         let _ = ShowWindow(HWND(handle as *mut c_void), SW_SHOWNA);
         let _ = EnableWindow(HWND(handle as *mut c_void), !host.view_only);
+        host.visible = true;
     }
 
     // 让 WebView2 在预览区精确「挖洞」，否则它的合成层会把 RDP 子窗口整块盖住（黑屏）。
@@ -737,6 +742,13 @@ pub fn ensure_connected_hidden(owner: isize, view_only: bool) -> Result<(), Stri
         call_method(&host.disp, "Connect").map_err(|err| format!("RDP 连接失败：{err}"))?;
         host.connected = true;
     }
+    // 后台预连接（例如在任务页直接启动分身）时，宿主是一个挂在主窗口左上角、
+    // 1280x720 的 WS_CHILD 兄弟窗口，WebView2 盖不住它的命中测试；
+    // 不隐藏的话鼠标一旦移进 MaaEnd 窗口左上区域就会被 RDP 控件抢走（即使不在子会话页）。
+    // 真正进入子会话页时由 embed() 重新显示到预览槽；已在前台展示的宿主不动。
+    if !host.visible {
+        let _ = unsafe { ShowWindow(HWND(handle as *mut c_void), SW_HIDE) };
+    }
     Ok(())
 }
 
@@ -748,6 +760,7 @@ pub fn park() -> Result<(), String> {
     unsafe {
         let _ = ShowWindow(HWND(host.hwnd as *mut c_void), SW_HIDE);
     }
+    host.visible = false;
     // 收起时撤掉洞，页面恢复正常绘制
     punch_webview_hole(
         HWND(host.owner as *mut c_void),

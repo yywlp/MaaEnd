@@ -2,7 +2,7 @@
 
 > 这套改动放在 `tools/child-session/MXU/`（完整源码，不再是 patch 文件）。
 > 上游 MXU 更新时，需要把改动搬到新版 MXU 源码上。
-> 最后更新：2026-12-15（基线 MaaXYZ/MXU `v2.13.0-beta.3` / `ca0c09f`）
+> 最后更新：2026-12-25（已移植到 MaaEnd `v3.7.0` / `ea5d455e2`）
 
 ---
 
