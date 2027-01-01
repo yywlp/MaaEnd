@@ -1,7 +1,7 @@
 # 内置子会话（桌面分身）
 
 在 MaaEnd 的客户端窗口里直接看到并操作 Windows 子会话（「分身」）。
-改编自 [MaaXYZ/MXU](https://github.com/MaaXYZ/MXU) `v2.13.0-beta.3`（`ca0c09f`），完整源码在 `tools/child-session/MXU/`。
+改编自 [MaaXYZ/MXU](https://github.com/MaaXYZ/MXU) `v2.14.0-beta.2`（`7b92af4`，MaaEnd `v3.8.0` 的内嵌 MXU 仍是此版本），完整源码在 `tools/child-session/MXU/`。
 
 ## 为什么用它
 

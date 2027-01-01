@@ -2,7 +2,13 @@
 
 > 这套改动放在 `tools/child-session/MXU/`（完整源码，不再是 patch 文件）。
 > 上游 MXU 更新时，需要把改动搬到新版 MXU 源码上。
-> 最后更新：2026-12-25（已移植到 MaaEnd `v3.7.0` / `ea5d455e2`）
+> 最后更新：2027-01-01（已内置到 MaaEnd `v3.8.0` / `8b05da62`，上游内嵌 MXU 仍为 `v2.14.0-beta.2` / `7b92af4`）
+
+## 版本记录
+
+- **2027-01-01 / MaaEnd v3.8.0**：官方只更新了任务资源和启动器（`v3.7.1 → v3.8.0` 的 1 个提交是 GiftOperator 任务修复），没有升级 MXU，也没有改 `tools/child-session` 或 `.github/workflows/install.yml`。安装版 `MaaEnd.exe` 的哈希与 `v3.7.1` 官方构建相同，仍是内嵌 MXU `v2.14.0-beta.2`。因此直接在现有 `child-session-v2.14.0-beta.2` 分支（`2ed75a9`，含隐藏 RDP 宿主修复）上重新构建：前端 `tsc --noEmit`、`vite build` 通过，Rust release 构建通过；补丁源码相比 `v3.7.1` 没有变化。安装了新的本地构建并备份官方 `v3.8.0` exe；启动日志确认当前版本 `v3.8.0`、更新检查 `有更新=false`，初始子会话页面显示正常。注意：官方自动更新会再次用未内置子会话的 exe 覆盖本地构建，更新后需重跑构建安装。
+- **2026-12-30 / MaaEnd v3.7.1**：官方把内嵌 MXU 从 `v2.14.0-beta.1` 升到 `v2.14.0-beta.2`（11 个上游提交，主要是新任务卡片/下拉框、Windows 窗口句柄与重启修复、任务分享、配置草稿修复）。在 `v2.14.0-beta.2` 上重放 4 个子会话提交 `18da8de → 9726c79 → df587ac → 3c679c0`，并补上之前只在发布树里的宿主隐藏修复 `2ed75a9`。仅 `commands/system.rs`（旧补丁在文件尾追加命令，撞上上游新增单测）和 `lib.rs`（命令注册相邻）冲突，均保留双方内容。新版换了 `DeviceSelector.tsx` / `ResourceSelector.tsx` 为 `ui/SelectDropdown.tsx`，旧的 `childSession` 页面分支、标签和设置合并后无需额外改代码；`pnpm tsc` 与 `vite build` 通过。
+- **2026-12-25 / MaaEnd v3.7.0**：从 MXU `v2.13.0-beta.3` 移植并适配 3.7 UI。
 
 ---
 
@@ -11,7 +17,7 @@
 ```
 tools/child-session/
 ├── Build-WindowsChildSession.ps1   # 构建脚本：直接编译 MXU/ 下的源码
-├── MXU/                            # 带内置子会话的 MXU 完整源码（基于 v2.13.0-beta.3）
+├── MXU/                            # 带内置子会话的 MXU 完整源码（基于 v2.14.0-beta.2）
 ├── README.md
 └── RESTORE.md
 ```

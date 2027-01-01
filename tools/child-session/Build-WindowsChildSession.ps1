@@ -66,7 +66,7 @@ if (!(Test-Path -LiteralPath (Join-Path $InstallDir 'interface.json') -PathType 
 }
 
 # MXU（带内置子会话的完整源码）直接放在 tools/child-session/MXU，
-# 基于 MaaXYZ/MXU v2.13.0-beta.3（ca0c09f），改动见 tools/child-session/README.md。
+# 基于 MaaXYZ/MXU v2.14.0-beta.2（7b92af4），改动见 tools/child-session/README.md。
 $mxu = Join-Path $PSScriptRoot 'MXU'
 if (!(Test-Path -LiteralPath (Join-Path $mxu 'package.json') -PathType Leaf)) {
     throw "MXU source tree is missing at $mxu"
